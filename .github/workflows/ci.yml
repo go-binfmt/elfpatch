@@ -90,7 +90,10 @@ jobs:
         with: { go-version: '1.27.4' }
       - name: go test (MIPS lane)
         env: { ELFPATCH_REQUIRE_MIPS: "1" }
-        run: go test -count=1 -v -run 'TestDifferentialMips|TestMips' .
+        run: |
+          go test -count=1 -v -run 'TestDifferentialMips|TestMips' . > mips.log 2>&1 && { grep 'MIPS lane' mips.log; exit 0; }
+          echo "::error::$(grep -v '^=== ' mips.log | tr '\n' '|' | cut -c1-3500)"
+          exit 1
 
   fuzz:
     runs-on: ubuntu-latest
