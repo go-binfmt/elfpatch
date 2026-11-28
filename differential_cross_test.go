@@ -49,7 +49,7 @@ func TestDifferentialMips(t *testing.T) {
 	cli := os.Getenv("ELFPATCH_BIN")
 	if cli == "" {
 		cli = filepath.Join(dir, "elfpatch")
-		sh(t, ".", "go", "build", "-o", cli, "./cmd/elfpatch")
+		sh(t, ".", "go", "build", "-buildvcs=false", "-o", cli, "./cmd/elfpatch")
 	}
 	os.WriteFile(filepath.Join(dir, "foo.c"), []byte(libC), 0o644)
 	os.WriteFile(filepath.Join(dir, "main.c"), []byte("int foo(int);\nint main(void) { return foo(1) == 42 ? 0 : 1; }\n"), 0o644)
