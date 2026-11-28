@@ -78,14 +78,16 @@ jobs:
   # toolchain fails instead of skipping.
   mips:
     runs-on: ubuntu-latest
+    # Debian ships the big-endian MIPS cross toolchain; the Ubuntu runner does not.
+    container: debian:trixie
     steps:
+      - name: cross toolchain, qemu, git
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git ca-certificates gcc-mips-linux-gnu libc6-dev-mips-cross binutils-mips-linux-gnu qemu-user
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with: { go-version: '1.27.4' }
-      - name: cross toolchain and qemu
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-mips-linux-gnu libc6-dev-mips-cross binutils-mips-linux-gnu qemu-user
       - name: go test (MIPS lane)
         env: { ELFPATCH_REQUIRE_MIPS: "1" }
         run: go test -count=1 -v -run 'TestDifferentialMips|TestMips' .
