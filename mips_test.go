@@ -124,6 +124,7 @@ func TestMipsGrowth(t *testing.T) {
 					} {
 						out, _ := gpatch(t, img, Options{}, fn)
 						rldHolds(t, out)
+						reginfoHolds(t, out)
 						if xhashAddr(t, out) != before {
 							moved++
 						}
@@ -135,6 +136,32 @@ func TestMipsGrowth(t *testing.T) {
 	if moved == 0 {
 		t.Fatal("no growth moved .MIPS.xhash: the fixtures do not exercise DT_MIPS_XHASH")
 	}
+}
+
+// reginfoHolds checks that PT_MIPS_REGINFO still describes .reginfo (o32 only):
+// the loader and tools read the section through this segment. The first
+// growth that moved .reginfo left the segment on its old place.
+func reginfoHolds(t *testing.T, img []byte) {
+	t.Helper()
+	f, err := elf.NewFile(bytes.NewReader(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := f.Section(".reginfo")
+	if s == nil {
+		return
+	}
+	for _, p := range f.Progs {
+		if p.Type != elf.ProgType(0x70000000) {
+			continue
+		}
+		if p.Off != s.Offset || p.Vaddr != s.Addr || p.Filesz != s.Size {
+			t.Fatalf("PT_MIPS_REGINFO (off %#x addr %#x size %#x) no longer describes .reginfo (off %#x addr %#x size %#x)",
+				p.Off, p.Vaddr, p.Filesz, s.Offset, s.Addr, s.Size)
+		}
+		return
+	}
+	t.Fatal("PT_MIPS_REGINFO lost")
 }
 
 func xhashAddr(t *testing.T, img []byte) uint64 {
