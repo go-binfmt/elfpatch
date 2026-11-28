@@ -25,7 +25,12 @@ elfpatch --dry-run --set-rpath '$ORIGIN/lib' bin/tool     # prints the change, w
 The library is `github.com/go-binfmt/elfpatch` (`Open`, `Parse`, `Patch`, and the
 `File` methods `Interpreter`, `Needed`, `Soname`, `Rpath`, `Runpath`,
 `SetInterpreter`, `SetRpath`, `AddRpath`, `RemoveRpath`, `RemoveNeeded`,
-`ReplaceNeeded`, `AddNeeded`, `SetSoname`, `ShrinkRpath`).
+`ReplaceNeeded`, `AddNeeded`, `SetSoname`, `ShrinkRpath(allowedPrefixes)`,
+and `SplitColon`).
+
+MIPS links are handled: removal in place keeps `DT_MIPS_RLD_MAP_REL` (relative
+to its own `.dynamic` slot) pointing at `.rld_map`, the verifier refuses an edit
+that does not, and growth moves `.MIPS.xhash` with `DT_MIPS_XHASH`.
 
 ## In place, verified (phase 1)
 
@@ -38,7 +43,8 @@ nothing is written; a value is never truncated.
 |---|---|
 | `--print-interpreter`, `--print-rpath`, `--print-needed`, `--print-soname` | same output (`--print-soname` prints nothing, exit 0, when there is none or the file is not a shared object, as patchelf does) |
 | `--remove-rpath` | removes the entry (later dynamic entries shift down, as patchelf does) |
-| `--shrink-rpath` | drops directories that provide no `DT_NEEDED` library, and duplicates |
+| `--shrink-rpath` | as patchelf: keeps non-absolute entries (`$ORIGIN/...`), drops absolute or empty entries that provide no not-yet-found `DT_NEEDED` library |
+| `--allowed-rpath-prefixes a:b` | with `--shrink-rpath`, also drops absolute entries under none of these prefixes |
 | `--remove-needed` | removes the entries; no match is not an error |
 | `--version`, `--output FILE`, `--dry-run` | yes (`--dry-run` is ours) |
 

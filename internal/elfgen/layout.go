@@ -30,6 +30,11 @@ type LSpec struct {
 	NoPhdr bool
 	// FreeDyn is the number of spare DT_NULL entries (default 2).
 	FreeDyn int
+	// Mips adds what a MIPS link carries in .dynamic: a .MIPS.xhash section
+	// (DT_MIPS_XHASH) and a .rld_map section reached by DT_MIPS_RLD_MAP_REL, a
+	// value relative to the address of its own .dynamic slot. Both entries come
+	// after every other, so removing any earlier entry moves the slot.
+	Mips bool
 }
 
 // BuildLayout returns the image.
@@ -167,6 +172,10 @@ func BuildLayout(s LSpec) []byte {
 	nsym := 1 + len(s.Symbols)
 	hash := newSec(".hash", 5, 2, 4*(2+1+nsym), 4)
 	dynsym := newSec(".dynsym", 11, 2, nsym*symEnt, w)
+	var xhash *sec
+	if s.Mips { // before .dynstr, as a linker places it: a growing .dynstr moves it
+		xhash = newSec(".MIPS.xhash", 0x7ffffffd, 2, 16, 4)
+	}
 	dynstr := newSec(".dynstr", 3, 2, len(str), 1)
 	var vr *sec
 	if len(verFile) > 0 {
@@ -189,9 +198,16 @@ func BuildLayout(s LSpec) []byte {
 	if rpathOff >= 0 {
 		nd++
 	}
+	if s.Mips {
+		nd += 2
+	}
 	dynLen := nd * dynent
 	dynamic := newSec(".dynamic", 6, 3, dynLen, w)
 	_ = newSec(".data", 1, 3, 16, 8)
+	var rld *sec
+	if s.Mips {
+		rld = newSec(".rld_map", 1, 3, w, w)
+	}
 	rwEnd := cur
 	if s.Tail > 0 {
 		_ = newSec(".comment", 1, 0, s.Tail, 1)
@@ -212,6 +228,9 @@ func BuildLayout(s LSpec) []byte {
 		}
 	}
 	hash.link, hash.entsize = uint32(dynsym.idx), 4
+	if xhash != nil {
+		xhash.link = uint32(dynsym.idx)
+	}
 	dynsym.link, dynsym.info, dynsym.entsize = uint32(dynstr.idx), 1, symEnt
 	if vr != nil {
 		vr.link, vr.info = uint32(dynstr.idx), uint32(len(verFile))
@@ -340,6 +359,11 @@ func BuildLayout(s LSpec) []byte {
 	}
 	dyn = append(dyn, ent{4, uint64(hash.addr)}, ent{5, uint64(dynstr.addr)}, ent{6, uint64(dynsym.addr)},
 		ent{10, uint64(len(str))}, ent{11, uint64(symEnt)})
+	if s.Mips {
+		dyn = append(dyn, ent{0x70000036, uint64(xhash.addr)})
+		// relative to the slot's own address: .dynamic's, plus the slot's offset
+		dyn = append(dyn, ent{0x70000035, uint64(rld.addr - (dynamic.addr + len(dyn)*dynent))})
+	}
 	for k, e := range dyn {
 		put(b[dynamic.off+k*dynent:], e.tag)
 		put(b[dynamic.off+k*dynent+w:], e.val)

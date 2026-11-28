@@ -483,35 +483,59 @@ func TestShrinkRpath(t *testing.T) {
 		os.WriteFile(filepath.Join(wrong, "junk"), []byte("x"), 0o644)
 
 		s := spec(v)
-		// the origin is the binary's own directory: $ORIGIN/lib
-		s.Rpath = "$ORIGIN/lib:" + empty + ":" + other + ":" + wrong + ":$ORIGIN/lib:$LIB/x:"
+		// patchelf's rules: a non-absolute entry ($ORIGIN/lib, $LIB/x) is kept
+		// verbatim, looked into or not; an absolute one stays only for a library
+		// not yet found; an empty entry (the cwd to the loader) is dropped.
+		s.Rpath = "$ORIGIN/lib:" + empty + ":" + lib + ":" + other + ":" + wrong + ":" + lib + "::$LIB/x:$ORIGIN/lib:"
 		s.RpathSlot = len(s.Rpath) + 20
 		bin := filepath.Join(dir, "bin")
 		os.WriteFile(bin, elfgen.Build(s), 0o755)
-		cs, err := ShrinkRpath(bin, Options{})
+		cs, err := ShrinkRpath(bin, nil, Options{})
 		if err != nil || len(cs) == 0 {
 			t.Fatal(cs, err)
 		}
 		f, _ := Open(bin)
 		got, _, _ := f.SearchPath()
-		// libfoo -> $ORIGIN/lib, libm -> other; empty, wrong (other arch) and the duplicate go;
-		// the unjudgeable $LIB entry and the empty (cwd) entry stay.
-		want := "$ORIGIN/lib:" + other + ":$LIB/x:"
+		// libfoo -> lib, libm -> other; empty, wrong (other arch), the second lib
+		// and the empty entry go; the non-absolute ones stay, the repeat included.
+		want := "$ORIGIN/lib:" + lib + ":" + other + ":$LIB/x:$ORIGIN/lib"
 		if got != want {
 			t.Fatalf("got %q want %q", got, want)
 		}
 		// idempotent
-		if cs, err := ShrinkRpath(bin, Options{}); err != nil || cs != nil {
+		if cs, err := ShrinkRpath(bin, nil, Options{}); err != nil || cs != nil {
 			t.Fatal(cs, err)
+		}
+		// allowed prefixes: only absolute entries under one of them survive
+		s.Rpath = "$ORIGIN/lib:" + lib + ":" + other
+		s.RpathSlot = len(s.Rpath) + 20
+		pb := filepath.Join(dir, "prefixed")
+		os.WriteFile(pb, elfgen.Build(s), 0o755)
+		if _, err := ShrinkRpath(pb, []string{other, "/nowhere"}, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		pf, _ := Open(pb)
+		if got, _, _ := pf.SearchPath(); got != "$ORIGIN/lib:"+other {
+			t.Fatalf("allowed prefixes: got %q", got)
 		}
 		// no rpath: nothing to do
 		s.Rpath, s.RpathSlot = "", 0
 		nb := filepath.Join(dir, "norpath")
 		os.WriteFile(nb, elfgen.Build(s), 0o755)
-		if cs, err := ShrinkRpath(nb, Options{}); err != nil || cs != nil {
+		if cs, err := ShrinkRpath(nb, nil, Options{}); err != nil || cs != nil {
 			t.Fatal(cs, err)
 		}
 	})
+}
+
+func TestSplitColon(t *testing.T) {
+	for in, want := range map[string][]string{
+		"": nil, "a": {"a"}, "a:": {"a"}, "a::b": {"a", "", "b"}, ":a": {"", "a"}, "::": {"", ""}, ":": {""},
+	} {
+		if got := SplitColon(in); !slices.Equal(got, want) {
+			t.Errorf("SplitColon(%q) = %q, want %q", in, got, want)
+		}
+	}
 }
 
 func TestChangeString(t *testing.T) {
@@ -595,7 +619,7 @@ func TestCorruptStrings(t *testing.T) {
 	if _, err := g.ReplaceNeeded("x", "y"); !errors.Is(err, ErrCorrupt) {
 		t.Fatal(err)
 	}
-	if _, err := g.ShrinkRpath("/"); err != nil && !errors.Is(err, ErrCorrupt) {
+	if _, err := g.ShrinkRpath(nil); err != nil && !errors.Is(err, ErrCorrupt) {
 		t.Fatal(err)
 	}
 	// unterminated string: fill the tail of .dynstr with non-NUL

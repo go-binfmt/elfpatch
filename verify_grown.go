@@ -251,6 +251,7 @@ var dynPointerSections = map[int64][]string{
 	dtInitArray:    {".init_array"},
 	dtFiniArray:    {".fini_array"},
 	dtPreinitArray: {".preinit_array"},
+	dtMipsXhash:    {".MIPS.xhash"},
 }
 
 func checkDynamic(a, b *layout, sa, sb shdr, f *File) {

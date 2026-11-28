@@ -128,7 +128,7 @@ func TestShrinkReportsUnreadableNeeded(t *testing.T) {
 	g := mustParse(t, slices.Clone(bad))
 	i, _ := g.firstDyn(dtNeeded)
 	binary.LittleEndian.PutUint64(bad[g.dyn[i].off+8:], 1<<30)
-	if _, err := mustParse(t, bad).ShrinkRpath("/"); !errors.Is(err, ErrCorrupt) {
+	if _, err := mustParse(t, bad).ShrinkRpath(nil); !errors.Is(err, ErrCorrupt) {
 		t.Fatal(err)
 	}
 }

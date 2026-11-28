@@ -56,6 +56,7 @@ type opts struct {
 	addNeeded                          []string
 	setSoname, addRpath                string
 	setSonameSet, addRpathSet          bool
+	allowedPrefixes                    string
 	pageSize                           uint64
 	dryRun                             bool
 	output                             string
@@ -102,6 +103,7 @@ func RootCmd() *cobra.Command {
 	fl.BoolVar(&o.force, "force-rpath", false, "with --set-rpath, use DT_RPATH instead of DT_RUNPATH")
 	fl.BoolVar(&o.removeRpath, "remove-rpath", false, "delete DT_RPATH/DT_RUNPATH")
 	fl.BoolVar(&o.shrink, "shrink-rpath", false, "drop search-path directories that provide no DT_NEEDED library")
+	fl.StringVar(&o.allowedPrefixes, "allowed-rpath-prefixes", "", "with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes")
 	fl.BoolVar(&o.printNeed, "print-needed", false, "print DT_NEEDED, one per line")
 	fl.BoolVar(&o.printSoname, "print-soname", false, "print DT_SONAME")
 	fl.StringArrayVar(&o.removeNeeded, "remove-needed", nil, "remove DT_NEEDED entries named LIB (repeatable)")
@@ -245,7 +247,7 @@ func edit(cmd *cobra.Command, o *opts, file string) error {
 		var err error
 		switch {
 		case o.shrink:
-			err = add(f.ShrinkRpath(elfpatch.OriginDir(file)))
+			err = add(f.ShrinkRpath(elfpatch.SplitColon(o.allowedPrefixes)))
 		case o.removeRpath:
 			err = add(f.RemoveRpath())
 		case o.setRpathSet:
