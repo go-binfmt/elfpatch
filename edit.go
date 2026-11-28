@@ -1,9 +1,9 @@
 package elfpatch
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -316,6 +316,20 @@ func (f *File) removeDyn(i int) error {
 	end := f.dynProg.off + uint64(n)*f.entSize
 	shifted := make([]byte, end-start) // the later entries, one slot down; the last slot zero
 	copy(shifted, f.data[start+f.entSize:end])
+	// DT_MIPS_RLD_MAP_REL is relative to the address of its own slot, so a
+	// slot that moves down one entry needs its value raised by one entry, as
+	// patchelf's compactDynamic does; the .rld_map it names stays where it is.
+	for j := i + 1; j < n; j++ {
+		if f.dyn[j].tag != dtMipsRldMapRel {
+			continue
+		}
+		v := shifted[uint64(j-i-1)*f.entSize+f.entSize/2:]
+		if f.Class == 32 {
+			f.Order.PutUint32(v, f.Order.Uint32(v)+uint32(f.entSize))
+		} else {
+			f.Order.PutUint64(v, f.Order.Uint64(v)+f.entSize)
+		}
+	}
 	f.write(start, shifted)
 	return f.loadDynamic()
 }
@@ -531,12 +545,16 @@ func (f *File) ReplaceNeeded(old, new string) ([]Change, error) {
 }
 
 // ShrinkRpath removes search-path directories that provide none of the
-// DT_NEEDED libraries (and duplicates), like patchelf --shrink-rpath. origin
-// is the directory $ORIGIN expands to (the file's own directory). A library
-// counts as provided by a directory when a same-class, same-machine ELF of
-// that name is there; each needed library is assigned to the first directory
-// that provides it. Entries it cannot judge ($LIB, $PLATFORM) are kept.
-func (f *File) ShrinkRpath(origin string) ([]Change, error) {
+// DT_NEEDED libraries, by patchelf 0.19.3's rules (shrinkRPath,
+// src/patchelf.cc 1722-1770). Entries that are not absolute ($ORIGIN/..., a
+// relative path) are kept verbatim without being looked into. An absolute entry
+// is dropped when allowedPrefixes is non-empty and it starts with none of them,
+// and otherwise kept only when it holds, under the name of a library not yet
+// found, an ELF of this file's machine; that library is then found. An empty
+// entry counts as absolute ("/"+lib), so it is dropped when it provides nothing:
+// kept, it would make the loader search the current directory. Nothing is
+// deduplicated beyond "its libraries were already found".
+func (f *File) ShrinkRpath(allowedPrefixes []string) ([]Change, error) {
 	cur, ok, err := f.SearchPath()
 	if err != nil || !ok || cur == "" {
 		return nil, err
@@ -545,39 +563,48 @@ func (f *File) ShrinkRpath(origin string) ([]Change, error) {
 	if err != nil {
 		return nil, err
 	}
-	dirs := strings.Split(cur, ":")
-	used := make([]bool, len(dirs))
-	for _, lib := range needed {
-		if strings.Contains(lib, "/") {
+	found := make([]bool, len(needed))
+	var keep strings.Builder
+	appendDir := func(d string) {
+		if keep.Len() > 0 {
+			keep.WriteByte(':')
+		}
+		keep.WriteString(d)
+	}
+	for _, d := range SplitColon(cur) {
+		if d != "" && d[0] != '/' {
+			appendDir(d)
 			continue
 		}
-		for i, d := range dirs {
-			if d == "" || strings.Contains(d, "$LIB") || strings.Contains(d, "${LIB}") ||
-				strings.Contains(d, "$PLATFORM") || strings.Contains(d, "${PLATFORM}") {
-				continue
-			}
-			d = strings.ReplaceAll(strings.ReplaceAll(d, "${ORIGIN}", origin), "$ORIGIN", origin)
-			if f.providesLib(filepath.Join(d, lib)) {
-				used[i] = true
-				break
+		if len(allowedPrefixes) > 0 && !slices.ContainsFunc(allowedPrefixes, func(p string) bool { return strings.HasPrefix(d, p) }) {
+			continue
+		}
+		provided := false
+		for j, lib := range needed {
+			if !found[j] && f.providesLib(d+"/"+lib) {
+				found[j], provided = true, true
 			}
 		}
-	}
-	var keep []string
-	for i, d := range dirs {
-		if d == "" || strings.Contains(d, "$LIB") || strings.Contains(d, "${LIB}") ||
-			strings.Contains(d, "$PLATFORM") || strings.Contains(d, "${PLATFORM}") {
-			// unjudgeable (or empty): empty means "cwd" to the loader, so keep it too
-			used[i] = true
-		}
-		if used[i] && !slices.Contains(keep, d) {
-			keep = append(keep, d)
+		if provided {
+			appendDir(d)
 		}
 	}
-	return f.SetRpath(strings.Join(keep, ":"), false)
+	return f.SetRpath(keep.String(), false)
 }
 
-// providesLib reports whether path is an ELF of the same class and machine.
+// SplitColon splits a colon-delimited list as patchelf does: empty entries in
+// the middle or at the start are kept, one empty entry after a final colon is
+// not, and the empty string is an empty list.
+func SplitColon(s string) []string {
+	parts := strings.Split(s, ":") // "" gives [""], whose one empty entry is dropped below
+	if parts[len(parts)-1] == "" {
+		parts = parts[:len(parts)-1]
+	}
+	return parts
+}
+
+// providesLib reports whether path is an ELF of this file's machine, which is
+// all patchelf compares (each side in its own byte order).
 func (f *File) providesLib(path string) bool {
 	fh, err := os.Open(path)
 	if err != nil {
@@ -588,5 +615,9 @@ func (f *File) providesLib(path string) bool {
 	if _, err := fh.ReadAt(h[:], 0); err != nil || string(h[:4]) != "\x7fELF" {
 		return false
 	}
-	return int(h[4])*32 == f.Class && h[5] == f.data[5] && f.Order.Uint16(h[18:]) == f.Machine
+	var o binary.ByteOrder = binary.LittleEndian
+	if h[5] == 2 {
+		o = binary.BigEndian
+	}
+	return o.Uint16(h[18:]) == f.Machine
 }

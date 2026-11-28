@@ -21,6 +21,7 @@ const (
 	ptNote         = 4
 	ptPhdr         = 6
 	ptGnuProperty  = 0x6474e553
+	ptMipsReginfo  = 0x70000000
 	ptMipsAbiflags = 0x70000003
 
 	shtProgbits = 1
@@ -690,6 +691,9 @@ func (l *layout) writeReplacedSections(curOff, startAddr, startOffset uint64) {
 		}
 		if name == ".MIPS.abiflags" {
 			l.syncSeg(ptMipsAbiflags, *s)
+		}
+		if name == ".reginfo" {
+			l.syncSeg(ptMipsReginfo, *s)
 		}
 		if name == ".note.gnu.property" {
 			l.syncSeg(ptGnuProperty, *s)

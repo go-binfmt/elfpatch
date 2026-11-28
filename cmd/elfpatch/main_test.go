@@ -91,6 +91,20 @@ func TestForceAndShrink(t *testing.T) {
 	}
 }
 
+func TestShrinkKeepsNonAbsoluteAndTakesPrefixes(t *testing.T) {
+	p := fixture(t)
+	if _, _, err := do(t, "--force-rpath", "--set-rpath", "/x::$ORIGIN/y:/zzz/w", p); err != nil {
+		t.Fatal(err)
+	}
+	// patchelf keeps $ORIGIN/y, drops the empty entry and both absolute ones
+	if _, _, err := do(t, "--shrink-rpath", "--allowed-rpath-prefixes", "/zzz", p); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, _ := do(t, "--print-rpath", p); out != "$ORIGIN/y\n" {
+		t.Fatalf("%q", out)
+	}
+}
+
 func TestDryRun(t *testing.T) {
 	p := fixture(t)
 	before, _ := os.ReadFile(p)

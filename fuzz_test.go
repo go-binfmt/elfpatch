@@ -37,7 +37,7 @@ func FuzzParse(f *testing.F) {
 			func(f *File) ([]Change, error) { return f.RemoveRpath() },
 			func(f *File) ([]Change, error) { return f.RemoveNeeded("libc.so.6") },
 			func(f *File) ([]Change, error) { return f.ReplaceNeeded("libc.so.6", "l") },
-			func(f *File) ([]Change, error) { return f.ShrinkRpath("/") },
+			func(f *File) ([]Change, error) { return f.ShrinkRpath([]string{"/"}) },
 		} {
 			h, err := Parse(slices.Clone(data))
 			if err != nil {

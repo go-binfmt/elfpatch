@@ -73,6 +73,28 @@ jobs:
         env: { GOARCH: '386', CGO_ENABLED: '0', ELFPATCH_REQUIRE_DIFF: "1" }
         run: go test -count=1 ./...
 
+  # Real MIPS executables (DT_MIPS_RLD_MAP_REL, DT_MIPS_XHASH): built by the
+  # cross compiler, edited, then RUN under qemu-mips. REQUIRED, so a missing
+  # toolchain fails instead of skipping.
+  mips:
+    runs-on: ubuntu-latest
+    # Debian ships the big-endian MIPS cross toolchain; the Ubuntu runner does not.
+    container: debian:trixie
+    steps:
+      - name: cross toolchain, qemu, git
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git ca-certificates gcc-mips-linux-gnu libc6-dev-mips-cross binutils-mips-linux-gnu qemu-user
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version: '1.27.4' }
+      - name: go test (MIPS lane)
+        env: { ELFPATCH_REQUIRE_MIPS: "1" }
+        run: |
+          go test -count=1 -v -run 'TestDifferentialMips|TestMips' . > mips.log 2>&1 && { grep 'MIPS lane' mips.log; exit 0; }
+          echo "::error::$(grep -v '^=== ' mips.log | tr '\n' '|' | cut -c1-3500)"
+          exit 1
+
   fuzz:
     runs-on: ubuntu-latest
     steps:

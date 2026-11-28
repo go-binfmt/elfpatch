@@ -107,7 +107,36 @@ func verify(orig, out []byte, f *File) error {
 	if !bytes.Equal(orig[pos:], out[pos:]) {
 		return fmt.Errorf("%w: bytes changed outside the targeted field after offset %d", ErrVerify, pos)
 	}
-	return compareSnaps(o, g, f.touched)
+	if err := compareSnaps(o, g, f.touched); err != nil {
+		return err
+	}
+	return checkRldMapRel(o, g)
+}
+
+// rldTargets returns the address every DT_MIPS_RLD_MAP_REL entry points at: the
+// address of its own .dynamic slot plus its value, the sum the loader takes.
+func (f *File) rldTargets() []uint64 {
+	var out []uint64
+	for _, e := range f.dyn {
+		if e.tag == dtMipsRldMapRel {
+			t := f.dynProg.vaddr + (e.off - f.dynProg.off) + e.val
+			if f.Class == 32 {
+				t = uint64(uint32(t))
+			}
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// checkRldMapRel requires an in-place edit to leave every DT_MIPS_RLD_MAP_REL
+// pointing at the same .rld_map: removing an entry moves the slots after it,
+// and a value not raised with them points the loader at the wrong word.
+func checkRldMapRel(o, g *File) error {
+	if !slices.Equal(o.rldTargets(), g.rldTargets()) {
+		return fmt.Errorf("%w: DT_MIPS_RLD_MAP_REL no longer points at the same address", ErrVerify)
+	}
+	return nil
 }
 
 // compareSnaps requires every field the edit did not claim to touch to read
@@ -386,8 +415,9 @@ func ReplaceNeeded(path, old, new string, o Options) ([]Change, error) {
 	return Patch(path, o, func(f *File) ([]Change, error) { return f.ReplaceNeeded(old, new) })
 }
 
-func ShrinkRpath(path string, o Options) ([]Change, error) {
-	return Patch(path, o, func(f *File) ([]Change, error) { return f.ShrinkRpath(OriginDir(path)) })
+// ShrinkRpath is File.ShrinkRpath through the verified workflow.
+func ShrinkRpath(path string, allowedPrefixes []string, o Options) ([]Change, error) {
+	return Patch(path, o, func(f *File) ([]Change, error) { return f.ShrinkRpath(allowedPrefixes) })
 }
 
 // OriginDir is the directory $ORIGIN expands to for the file at path: the
