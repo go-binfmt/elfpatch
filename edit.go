@@ -596,10 +596,7 @@ func (f *File) ShrinkRpath(allowedPrefixes []string) ([]Change, error) {
 // the middle or at the start are kept, one empty entry after a final colon is
 // not, and the empty string is an empty list.
 func SplitColon(s string) []string {
-	if s == "" {
-		return nil
-	}
-	parts := strings.Split(s, ":")
+	parts := strings.Split(s, ":") // "" gives [""], whose one empty entry is dropped below
 	if parts[len(parts)-1] == "" {
 		parts = parts[:len(parts)-1]
 	}
