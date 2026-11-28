@@ -1,4 +1,4 @@
-package elfpatch
+package elfpatch_test
 
 import (
 	"os"
