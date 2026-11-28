@@ -87,7 +87,7 @@ func TestDifferentialMips(t *testing.T) {
 		base := filepath.Join(dir, "prog"+pflag)
 		rp := "$ORIGIN/nowhere:/nonexistent/one::" + lib + ":" + lib
 		sh(t, dir, gcc, pflag, "-o", base, "main.c", "-L"+lib, "-l:libfoo.so.1", "-Wl,--no-as-needed", "-lm",
-			"-Wl,--enable-new-dtags", "-Wl,-rpath,"+strings.ReplaceAll(rp, "$ORIGIN", `\$ORIGIN`))
+			"-Wl,--enable-new-dtags", "-Wl,-rpath,"+rp)
 		for _, c := range cases {
 			t.Run(strings.TrimPrefix(pflag, "-")+" "+c.name, func(t *testing.T) {
 				got := filepath.Join(dir, "got")

@@ -131,6 +131,9 @@ func BuildLayout(s LSpec) []byte {
 	}
 
 	nph := 4 // LOAD x3 + DYNAMIC
+	if s.Mips && s.Class == 32 {
+		nph++ // PT_MIPS_REGINFO
+	}
 	if !s.NoPhdr {
 		nph++
 	}
@@ -168,6 +171,10 @@ func BuildLayout(s LSpec) []byte {
 	}
 	if s.Notes {
 		note = newSec(".note.gnu.build-id", 7, 2, 36, 4)
+	}
+	var reginfo *sec
+	if s.Mips && s.Class == 32 { // o32: .reginfo and its PT_MIPS_REGINFO
+		reginfo = newSec(".reginfo", 0x70000006, 2, 24, 4)
 	}
 	nsym := 1 + len(s.Symbols)
 	hash := newSec(".hash", 5, 2, 4*(2+1+nsym), 4)
@@ -307,6 +314,9 @@ func BuildLayout(s LSpec) []byte {
 	ph(2, 6, dynamic.off, dynamic.size, dynamic.size, w)
 	if note != nil {
 		ph(4, 4, note.off, note.size, note.size, 4)
+	}
+	if reginfo != nil {
+		ph(0x70000000, 4, reginfo.off, reginfo.size, reginfo.size, 4)
 	}
 
 	// contents

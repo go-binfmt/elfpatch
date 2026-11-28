@@ -545,7 +545,7 @@ func checkSegments(a, b *layout) {
 	}
 	// The other segments keep their kind, permissions, alignment and (where
 	// they do not follow a moved section) address and size.
-	moves := map[uint32]bool{ptPhdr: true, ptInterp: true, ptDynamic: true, ptMipsAbiflags: true, ptGnuProperty: true}
+	moves := map[uint32]bool{ptPhdr: true, ptInterp: true, ptDynamic: true, ptMipsAbiflags: true, ptMipsReginfo: true, ptGnuProperty: true}
 	kinds := func(l *layout) map[uint32][]phdr {
 		m := map[uint32][]phdr{}
 		for _, p := range l.ph {
