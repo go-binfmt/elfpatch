@@ -22,10 +22,10 @@ var errBoom = errors.New("map boom")
 func breakMap(t *testing.T, n int, garble bool) {
 	t.Helper()
 	real, calls := mapFile, 0
-	mapFile = func(fh *os.File, size int, write bool) ([]byte, func() error, error) {
+	mapFile = func(s mapSrc, size int, write bool) ([]byte, func() error, error) {
 		calls++
 		if calls != n {
-			return real(fh, size, write)
+			return real(s, size, write)
 		}
 		if garble {
 			return make([]byte, size), func() error { return nil }, nil
