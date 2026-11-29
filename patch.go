@@ -147,18 +147,34 @@ func guard(fn func() error) (err error) {
 	return fn()
 }
 
+// mapSrc is what mapFile maps: a bare descriptor (Open, no os.File) or an
+// os.File (Patch, and platforms without mmap).
+type mapSrc struct {
+	fd int
+	fh *os.File
+}
+
+func fileSrc(fh *os.File) mapSrc { return mapSrc{fd: int(fh.Fd()), fh: fh} }
+
+func checkRegular(path string, regular bool, size int64) error {
+	switch {
+	case !regular:
+		return fmt.Errorf("elfpatch: %s is not a regular file", path)
+	case uint64(size) > maxFile:
+		return fmt.Errorf("%w: %s is larger than the %d-byte limit", ErrUnsupported, path, maxFile)
+	case size == 0:
+		return fmt.Errorf("%w: %s is empty", ErrNotELF, path)
+	}
+	return nil
+}
+
 func openRegular(path string) (*os.File, int, os.FileInfo, error) {
 	st, err := os.Stat(path)
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	switch {
-	case !st.Mode().IsRegular():
-		return nil, 0, nil, fmt.Errorf("elfpatch: %s is not a regular file", path)
-	case uint64(st.Size()) > maxFile:
-		return nil, 0, nil, fmt.Errorf("%w: %s is larger than the %d-byte limit", ErrUnsupported, path, maxFile)
-	case st.Size() == 0:
-		return nil, 0, nil, fmt.Errorf("%w: %s is empty", ErrNotELF, path)
+	if err := checkRegular(path, st.Mode().IsRegular(), st.Size()); err != nil {
+		return nil, 0, nil, err
 	}
 	fh, err := os.Open(path)
 	if err != nil {
@@ -175,12 +191,12 @@ var mapFile = sysMap
 // Close the File when done; it must not be used afterwards.
 func Open(path string) (f *File, err error) {
 	err = guard(func() error {
-		fh, size, _, err := openRegular(path)
+		src, size, closeFd, err := openRaw(path)
 		if err != nil {
 			return err
 		}
-		defer fh.Close()
-		data, unmap, err := mapFile(fh, size, false)
+		defer closeFd()
+		data, unmap, err := mapFile(src, size, false)
 		if err != nil {
 			return err
 		}
@@ -237,12 +253,12 @@ func patch(path string, opts Options, fn func(*File) ([]Change, error)) ([]Chang
 		return nil, err
 	}
 	defer src.Close()
-	orig, unmapO, err := mapFile(src, size, false)
+	orig, unmapO, err := mapFile(fileSrc(src), size, false)
 	if err != nil {
 		return nil, err
 	}
 	defer unmapO()
-	work, unmapW, err := mapFile(src, size, true)
+	work, unmapW, err := mapFile(fileSrc(src), size, true)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +318,7 @@ func writeVerified(dest string, src *os.File, size int, mode os.FileMode, orig [
 			return err
 		}
 	}
-	out, unmap, err := mapFile(tmp, size, false)
+	out, unmap, err := mapFile(fileSrc(tmp), size, false)
 	if err != nil {
 		return err
 	}
