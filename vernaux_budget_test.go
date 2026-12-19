@@ -130,3 +130,100 @@ func FuzzVersionChains(f *testing.F) {
 		}
 	})
 }
+
+// exactChain is sharedChain / sharedDefChain with the visits chosen: k records
+// share one chain of m entries, their counts adding up to total, so a walk
+// makes exactly total visits (total <= k*m).
+func exactChain(def bool, k, m, total int) *File {
+	const base = 16
+	rec, aux := 16, 16
+	if def {
+		rec, aux = 20, 8
+	}
+	data := make([]byte, base+rec*k+aux*m)
+	o := binary.LittleEndian
+	chain := base + rec*k
+	left := total
+	for i := 0; i < k; i++ {
+		r := base + rec*i
+		cnt := min(m, left)
+		left -= cnt
+		next := uint32(rec)
+		if i == k-1 {
+			next = 0
+		}
+		if def {
+			o.PutUint16(data[r+6:], uint16(cnt))
+			o.PutUint32(data[r+12:], uint32(chain-r))
+			o.PutUint32(data[r+16:], next)
+		} else {
+			o.PutUint16(data[r+2:], uint16(cnt))
+			o.PutUint32(data[r+8:], uint32(chain-r))
+			o.PutUint32(data[r+12:], next)
+		}
+	}
+	for j := 0; j < m; j++ {
+		next := uint32(aux)
+		if j == m-1 {
+			next = 0
+		}
+		if def {
+			o.PutUint32(data[chain+aux*j+4:], next)
+		} else {
+			o.PutUint32(data[chain+aux*j+12:], next)
+		}
+	}
+	return &File{
+		Class: 64, Order: o, data: data, hasStr: true, strLen: 1,
+		progs: []prog{{typ: ptLoad, off: 0, vaddr: 0, filesz: uint64(len(data))}},
+	}
+}
+
+// The budget of walkVer and walkDef is exactly len(data) visits: that many pass,
+// one more is refused, one fewer passes. Checked on both sides so that a bound
+// moved by one in either direction is caught.
+func TestWalkBudgetIsExact(t *testing.T) {
+	const k, m = 40, 40
+	for _, def := range []bool{false, true} {
+		name := "walkVer"
+		if def {
+			name = "walkDef"
+		}
+		walk := func(f *File) (int, error) {
+			calls := 0
+			var err error
+			if def {
+				err = f.walkDef(16, k, func(uint64) { calls++ })
+			} else {
+				err = f.walkVer(16, k, func(uint64) { calls++ })
+			}
+			return calls, err
+		}
+		n := len(exactChain(def, k, m, 0).data)
+		if n > k*m {
+			t.Fatalf("%s: %d bytes need more than %d visits", name, n, k*m)
+		}
+		for _, tc := range []struct {
+			total int
+			ok    bool
+		}{{n - 1, true}, {n, true}, {n + 1, false}} {
+			f := exactChain(def, k, m, tc.total)
+			calls, err := walk(f)
+			if (err == nil) != tc.ok {
+				t.Fatalf("%s: %d visits in %d bytes: err %v, accepted %v", name, tc.total, n, err, tc.ok)
+			}
+			if !tc.ok && !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("%s: %v, want ErrCorrupt", name, err)
+			}
+			if tc.ok {
+				want := tc.total
+				if !def {
+					want += k // Verneed delivers the name of each record too
+				}
+				if calls != want {
+					t.Fatalf("%s: %d names delivered for %d visits, want %d", name, calls, tc.total, want)
+				}
+			}
+		}
+	}
+}
