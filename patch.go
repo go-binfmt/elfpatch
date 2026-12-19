@@ -315,28 +315,48 @@ func patch(path string, opts Options, fn func(*File) ([]Change, error)) ([]Chang
 	if err != nil {
 		return nil, err
 	}
+	// The destination is the input's target, or --output with a symlink there
+	// followed, as patchelf writes through one: the link survives and the file
+	// it points to is replaced.
+	dest := real
+	if opts.Output != "" {
+		dest = outputDest(opts.Output)
+	}
 	if len(cs) == 0 {
+		// patchelf --output always writes (alwaysWrite, patchelf.cc 3042-3045):
+		// an edit that changes nothing still leaves a copy of the input at the
+		// destination, which the next step of a build reads.
+		if opts.Output != "" && !opts.DryRun {
+			if err := writeVerified(dest, src, size, st.Mode(), orig, f, opts.Sync); err != nil {
+				return nil, err
+			}
+		}
 		return nil, nil
 	}
 	if f.grown {
 		if opts.DryRun {
 			return cs, verifyGrown(orig, f.data, f)
 		}
-		dest := real
-		if opts.Output != "" {
-			dest = opts.Output
-		}
 		return cs, writeGrown(dest, st.Mode(), orig, f, opts.Sync)
 	}
 	if opts.DryRun {
 		return cs, verify(orig, work, f)
 	}
-	dest := real
-	if opts.Output != "" {
-		dest = opts.Output
-	}
 	return cs, writeVerified(dest, src, size, st.Mode(), orig, f, opts.Sync)
 }
+
+// outputDest follows a symlink at the --output path (a dangling one is left to
+// be replaced, since there is no target to resolve).
+func outputDest(out string) string {
+	if r, err := filepath.EvalSymlinks(out); err == nil {
+		return r
+	}
+	return out
+}
+
+// Grown reports whether the edits made so far need the file to grow (a new or
+// extended PT_LOAD), as opposed to being written in place.
+func (f *File) Grown() bool { return f.grown }
 
 // writeGrown writes a grown image: the whole new content into a temp file in
 // the destination's directory, then the same checks as writeVerified on the
