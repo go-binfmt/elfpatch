@@ -267,11 +267,13 @@ func TestShrinkUnreadableSearchPath(t *testing.T) {
 	// Counted against SearchPath alone, since the count moves with the build
 	// flags (race, coverage): the refusal costs no more than reading the path.
 	base := testing.AllocsPerRun(20, func() { _, _, _ = f.SearchPath() })
-	// The build adds up to two allocations to the refusal on some platforms (7
-	// against 9 on CI); reading Needed and its found slice adds at least three
-	// more, so a refusal beyond base+2 went on to read it.
-	if n := testing.AllocsPerRun(20, func() { _, _ = f.ShrinkRpath(nil) }); n > base+2 {
-		t.Fatalf("%v allocations against %v for SearchPath: the refusal should come before Needed is read", n, base)
+	// Exact without -race (5 against 5 in thousands of rounds). Under -race the
+	// count of one call varies by a few (sync.Pool drops items at random), so the
+	// count is not asserted there; the error and the zero writes above still are.
+	if !raceEnabled {
+		if n := testing.AllocsPerRun(20, func() { _, _ = f.ShrinkRpath(nil) }); n > base {
+			t.Fatalf("%v allocations against %v for SearchPath: the refusal should come before Needed is read", n, base)
+		}
 	}
 }
 

@@ -73,17 +73,30 @@ func (f *File) SetInterpreter(value string) ([]Change, error) {
 // DT_HASH or DT_GNU_HASH), version needs and definitions.
 func (f *File) refsInto(start, n uint64, skip map[int]bool) (bool, error) {
 	// patchelf.cc:1913-1917 counts every reference whose string ends at the same
-	// NUL as this one: also a reference to a tail of it (a merged "/opt//x" and
-	// "/x"), not only one starting inside it.
+	// NUL as this range: also a reference to a longer string that contains it
+	// (a merged "/opt//x" holding "/x"), not only one starting inside it. Such a
+	// string begins at `first`, after the last NUL before start, and the range
+	// must hold no NUL; both are found once, so the cost stays linear however
+	// many references there are.
 	end := start + n
+	first, enclosed := start, false
+	if f.hasStr && start <= f.strLen && end < f.strLen {
+		if refsScanned != nil {
+			refsScanned(int(n))
+		}
+		if bytes.IndexByte(f.data[f.strOff+start:f.strOff+end], 0) < 0 {
+			first = uint64(bytes.LastIndexByte(f.data[f.strOff:f.strOff+start], 0) + 1)
+			enclosed = true
+			if refsScanned != nil {
+				refsScanned(int(start - first + 1))
+			}
+		}
+	}
 	hit := func(r uint64) bool {
 		if r >= start && r-start < n {
 			return true
 		}
-		if r >= start || !f.hasStr || end >= f.strLen {
-			return false
-		}
-		return bytes.IndexByte(f.data[f.strOff+r:f.strOff+end], 0) < 0
+		return enclosed && r < start && r >= first
 	}
 	for i, e := range f.dyn {
 		switch e.tag {
@@ -97,6 +110,10 @@ func (f *File) refsInto(start, n uint64, skip map[int]bool) (bool, error) {
 	err := f.eachForeignName(func(r uint64) { found = found || hit(r) })
 	return found, err
 }
+
+// refsScanned is a test seam: refsInto reports the bytes of .dynstr it scans,
+// so a test can bound the work without a clock.
+var refsScanned func(n int)
 
 func (f *File) u32(off uint64) (uint32, bool) {
 	if !inRange(off, 4, uint64(len(f.data))) {
