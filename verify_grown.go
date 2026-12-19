@@ -362,6 +362,9 @@ func checkSymbols(a, b *layout, sa, sb shdr, pair map[int]int, name string) {
 // strings reads every string a section other than .dynamic refers to.
 func collectStrings(l *layout, renamed map[string]string) []string {
 	var out []string
+	// One budget per document, shared by every section: sections may overlap.
+	needBudget := newAuxBudget("Vernaux", len(l.data))
+	defBudget := newAuxBudget("Verdaux", len(l.data))
 	str := func(sec shdr, o uint64, what string) string {
 		s, ok := l.cstr(sec, o)
 		if !ok {
@@ -404,6 +407,9 @@ func collectStrings(l *layout, renamed map[string]string) []string {
 					if !inRange(ao, 16, uint64(len(b))) {
 						l.vfail("Vernaux outside its section")
 					}
+					if err := needBudget.visit(); err != nil {
+						l.vfail("%v", err)
+					}
 					out = append(out, l.secName(i)+"|need-aux:"+str(tab, uint64(l.order.Uint32(b[ao+8:])), "vna_name"))
 					an := uint64(l.order.Uint32(b[ao+12:]))
 					if an == 0 {
@@ -430,6 +436,9 @@ func collectStrings(l *layout, renamed map[string]string) []string {
 				for j := uint64(0); j < cnt; j++ {
 					if !inRange(ao, 8, uint64(len(b))) {
 						l.vfail("Verdaux outside its section")
+					}
+					if err := defBudget.visit(); err != nil {
+						l.vfail("%v", err)
 					}
 					out = append(out, l.secName(i)+"|def:"+str(tab, uint64(l.order.Uint32(b[ao:])), "vda_name"))
 					an := uint64(l.order.Uint32(b[ao+4:]))
