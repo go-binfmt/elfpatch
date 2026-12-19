@@ -1,0 +1,203 @@
+package elfpatch
+
+import (
+	"fmt"
+	"strings"
+)
+
+// The operations in this file follow patchelf 0.19.3: modifyOsAbi
+// (patchelf.cc:1567-1627), modifyExecstack (2836-2913), noDefaultLib
+// (2213-2249) and addDebugTag (2251-2279). The constants are from the gABI
+// (EI_OSABI in e_ident, PT_GNU_STACK and PF_X from the program header table,
+// DF_1_NODEFLIB and DT_DEBUG from the dynamic section).
+const (
+	eiOSABI = 7
+
+	ptNull     = 0
+	ptGnuStack = 0x6474e551
+
+	dtDebug     = 21
+	dtFlags1    = 0x6ffffffb
+	df1NoDefLib = 0x800
+)
+
+// osabiNames are the names --print-os-abi prints, as in patchelf.
+var osabiNames = map[byte]string{
+	0: "System V", 1: "HP-UX", 2: "NetBSD", 3: "Linux", 4: "GNU Hurd",
+	6: "Solaris", 7: "AIX", 8: "IRIX", 9: "FreeBSD", 10: "Tru64",
+	12: "OpenBSD", 13: "OpenVMS",
+}
+
+// osabiArgs are the spellings --set-os-abi accepts, after trimming and
+// lower-casing the argument.
+var osabiArgs = map[string]byte{
+	"system v": 0, "system-v": 0, "sysv": 0, "hp-ux": 1, "netbsd": 2,
+	"linux": 3, "gnu": 3, "gnu hurd": 4, "gnu-hurd": 4, "hurd": 4,
+	"solaris": 6, "aix": 7, "irix": 8, "freebsd": 9, "tru64": 10,
+	"openbsd": 12, "openvms": 13,
+}
+
+// OSABI returns e_ident[EI_OSABI] as patchelf --print-os-abi prints it: a name,
+// or 0xNN when the value has none.
+func (f *File) OSABI() string {
+	b := f.data[eiOSABI]
+	if n, ok := osabiNames[b]; ok {
+		return n
+	}
+	return fmt.Sprintf("0x%02X", b)
+}
+
+// SetOSABI sets e_ident[EI_OSABI] from a name patchelf accepts. The same value
+// is not a change.
+func (f *File) SetOSABI(name string) ([]Change, error) {
+	v, ok := osabiArgs[strings.ToLower(strings.TrimSpace(name))]
+	if !ok {
+		return nil, fmt.Errorf("elfpatch: unrecognized OS ABI %q", name)
+	}
+	old := f.OSABI()
+	if f.data[eiOSABI] == v {
+		return nil, nil
+	}
+	f.write(eiOSABI, []byte{v})
+	return []Change{{"os-abi", old, f.OSABI()}}, nil
+}
+
+// flagsOff is where p_flags of a program header sits.
+func (f *File) phFlagsOff(p *prog) uint64 {
+	if f.Class == 32 {
+		return p.hdrOff + 24
+	}
+	return p.hdrOff + 4
+}
+
+func (f *File) gnuStack() *prog {
+	for i := range f.progs {
+		if f.progs[i].typ == ptGnuStack {
+			return &f.progs[i]
+		}
+	}
+	return nil
+}
+
+// ExecStack reports PT_GNU_STACK as patchelf --print-execstack does: "X" when
+// the stack is executable, "-" when it is not, "?" when there is no such header.
+func (f *File) ExecStack() string {
+	p := f.gnuStack()
+	if p == nil {
+		return "?"
+	}
+	if f.Order.Uint32(f.data[f.phFlagsOff(p):])&pfX != 0 {
+		return "X"
+	}
+	return "-"
+}
+
+// SetExecStack makes the stack executable or not, in place. patchelf appends a
+// new PT_GNU_STACK header (growing the file) when there is none; here a spare
+// PT_NULL header is reused, and a file with neither is refused with ErrNoSpace.
+func (f *File) SetExecStack(exec bool) ([]Change, error) {
+	old := f.ExecStack()
+	flags := uint32(pfR | pfW)
+	if exec {
+		flags |= pfX
+	}
+	p := f.gnuStack()
+	if p == nil {
+		for i := range f.progs {
+			if f.progs[i].typ == ptNull {
+				p = &f.progs[i]
+				break
+			}
+		}
+		if p == nil {
+			return nil, &NoSpaceError{Field: "execstack", Need: 1, Cause: fmt.Errorf("no PT_GNU_STACK and no spare program header")}
+		}
+		w := make([]byte, 4)
+		f.Order.PutUint32(w, ptGnuStack)
+		f.write(p.hdrOff, w)
+		al := uint64(1)
+		if f.Class == 32 {
+			w = make([]byte, 4)
+			f.Order.PutUint32(w, uint32(al))
+			f.write(p.hdrOff+28, w)
+		} else {
+			w = make([]byte, 8)
+			f.Order.PutUint64(w, al)
+			f.write(p.hdrOff+48, w)
+		}
+		p.typ = ptGnuStack
+	} else {
+		cur := f.Order.Uint32(f.data[f.phFlagsOff(p):])
+		flags = cur &^ pfX
+		if exec {
+			flags |= pfX
+		}
+		if flags == cur {
+			return nil, nil
+		}
+	}
+	w := make([]byte, 4)
+	f.Order.PutUint32(w, flags)
+	f.write(f.phFlagsOff(p), w)
+	return []Change{{"execstack", old, f.ExecStack()}}, nil
+}
+
+// NoDefaultLib sets DF_1_NODEFLIB in DT_FLAGS_1, like patchelf --no-default-lib:
+// in place when the entry exists, else a DT_FLAGS_1 entry is put at the top of
+// .dynamic and the file grows.
+func (f *File) NoDefaultLib() ([]Change, error) {
+	if err := f.needsDyn(); err != nil {
+		return nil, err
+	}
+	for _, e := range f.dyn {
+		if e.tag != dtFlags1 {
+			continue
+		}
+		if e.val&df1NoDefLib != 0 {
+			return nil, nil
+		}
+		f.setDynVal(e, e.val|df1NoDefLib)
+		f.touched |= tFlags1
+		return []Change{{"flags1", fmt.Sprintf("%#x", e.val), fmt.Sprintf("%#x", e.val|df1NoDefLib)}}, nil
+	}
+	if err := f.relayout([]string{".dynamic"}, func(l *layout) {
+		l.prependDynamic([]dynNew{{dtFlags1, df1NoDefLib}})
+	}); err != nil {
+		return nil, fmt.Errorf("elfpatch: adding DT_FLAGS_1: %w", err)
+	}
+	f.touched |= tFlags1
+	return []Change{{"flags1", "", fmt.Sprintf("%#x", df1NoDefLib)}}, nil
+}
+
+// AddDebugTag adds a DT_DEBUG entry (value 0) at the top of .dynamic, like
+// patchelf --add-debug-tag. A file that has one is left alone.
+func (f *File) AddDebugTag() ([]Change, error) {
+	if err := f.needsDyn(); err != nil {
+		return nil, err
+	}
+	for _, e := range f.dyn {
+		if e.tag == dtDebug {
+			return nil, nil
+		}
+	}
+	if err := f.relayout([]string{".dynamic"}, func(l *layout) {
+		l.prependDynamic([]dynNew{{dtDebug, 0}})
+	}); err != nil {
+		return nil, fmt.Errorf("elfpatch: adding DT_DEBUG: %w", err)
+	}
+	f.touched |= tDebug
+	return []Change{{"tag", "", "DT_DEBUG"}}, nil
+}
+
+// setDynVal rewrites d_val of an existing entry in place.
+func (f *File) setDynVal(e dynEnt, v uint64) {
+	if f.Class == 32 {
+		b := make([]byte, 4)
+		f.Order.PutUint32(b, uint32(v))
+		f.write(e.off+4, b)
+		return
+	}
+	b := make([]byte, 8)
+	f.Order.PutUint64(b, v)
+	f.write(e.off+8, b)
+}

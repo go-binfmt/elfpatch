@@ -260,7 +260,42 @@ func checkDynamic(a, b *layout, sa, sb shdr, f *File) {
 			return e.tag == dtNeeded || e.tag == dtSoname || e.tag == dtRpath || e.tag == dtRunpath
 		})
 	}
-	da, db := drop(a.dynList(sa)), drop(b.dynList(sb))
+	da, db := a.dynList(sa), b.dynList(sb)
+	// --no-default-lib and --add-debug-tag put one entry at the top of
+	// .dynamic: it must be the only change to its tag, and carry the value
+	// the edit meant.
+	for _, c := range []struct {
+		bit  touched
+		tag  int64
+		want func(old uint64, had bool) uint64
+	}{
+		{tFlags1, dtFlags1, func(old uint64, _ bool) uint64 { return old | df1NoDefLib }},
+		{tDebug, dtDebug, func(old uint64, _ bool) uint64 { return 0 }},
+	} {
+		if f.touched&c.bit == 0 {
+			continue
+		}
+		var old, got uint64
+		var had bool
+		var nb int
+		da = slices.DeleteFunc(da, func(e dent) bool {
+			if e.tag == c.tag {
+				old, had = e.val, true
+			}
+			return e.tag == c.tag
+		})
+		db = slices.DeleteFunc(db, func(e dent) bool {
+			if e.tag == c.tag {
+				got = e.val
+				nb++
+			}
+			return e.tag == c.tag
+		})
+		if nb != 1 || got != c.want(old, had) {
+			b.vfail(".dynamic: tag %#x appears %d times with value %#x, want one with %#x", c.tag, nb, got, c.want(old, had))
+		}
+	}
+	da, db = drop(da), drop(db)
 	if len(da) != len(db) {
 		b.vfail(".dynamic: %d other entries before, %d after", len(da), len(db))
 	}

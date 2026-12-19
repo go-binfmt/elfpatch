@@ -35,6 +35,17 @@ type LSpec struct {
 	// value relative to the address of its own .dynamic slot. Both entries come
 	// after every other, so removing any earlier entry moves the slot.
 	Mips bool
+	// OSABI is EI_OSABI (default 0, System V).
+	OSABI uint8
+	// Stack adds a PT_GNU_STACK whose p_flags are this value (4 R, 6 RW, 7 RWX);
+	// 0 leaves it out.
+	Stack uint32
+	// SparePhdr adds a PT_NULL after every other program header.
+	SparePhdr bool
+	// FlagsOne adds a DT_FLAGS_1 entry with this value (0 = none).
+	FlagsOne uint64
+	// Debug adds a DT_DEBUG entry.
+	Debug bool
 }
 
 // BuildLayout returns the image.
@@ -143,6 +154,12 @@ func BuildLayout(s LSpec) []byte {
 	if s.Notes {
 		nph++
 	}
+	if s.Stack != 0 {
+		nph++
+	}
+	if s.SparePhdr {
+		nph++
+	}
 	phEnd := ehdr + nph*phent
 	cur := phEnd
 	type sec struct {
@@ -208,6 +225,12 @@ func BuildLayout(s LSpec) []byte {
 	if s.Mips {
 		nd += 2
 	}
+	if s.FlagsOne != 0 {
+		nd++
+	}
+	if s.Debug {
+		nd++
+	}
 	dynLen := nd * dynent
 	dynamic := newSec(".dynamic", 6, 3, dynLen, w)
 	_ = newSec(".data", 1, 3, 16, 8)
@@ -252,6 +275,7 @@ func BuildLayout(s LSpec) []byte {
 		b[5] = 2
 	}
 	b[6] = 1
+	b[7] = s.OSABI
 	o.PutUint16(b[16:], uint16(etype))
 	o.PutUint16(b[18:], s.Machine)
 	o.PutUint32(b[20:], 1)
@@ -318,6 +342,12 @@ func BuildLayout(s LSpec) []byte {
 	if reginfo != nil {
 		ph(0x70000000, 4, reginfo.off, reginfo.size, reginfo.size, 4)
 	}
+	if s.Stack != 0 {
+		ph(0x6474e551, s.Stack, 0, 0, 0, 16) // PT_GNU_STACK
+	}
+	if s.SparePhdr {
+		ph(0, 0, 0, 0, 0, 0) // PT_NULL
+	}
 
 	// contents
 	if interp != nil {
@@ -373,6 +403,12 @@ func BuildLayout(s LSpec) []byte {
 		dyn = append(dyn, ent{0x70000036, uint64(xhash.addr)})
 		// relative to the slot's own address: .dynamic's, plus the slot's offset
 		dyn = append(dyn, ent{0x70000035, uint64(rld.addr - (dynamic.addr + len(dyn)*dynent))})
+	}
+	if s.FlagsOne != 0 {
+		dyn = append(dyn, ent{0x6ffffffb, s.FlagsOne})
+	}
+	if s.Debug {
+		dyn = append(dyn, ent{21, 0})
 	}
 	for k, e := range dyn {
 		put(b[dynamic.off+k*dynent:], e.tag)

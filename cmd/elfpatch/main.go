@@ -71,6 +71,17 @@ type opts struct {
 	// --debug is accepted and has no effect; --no-sort and
 	// --no-clobber-old-sections only matter to a file that grows (see edit).
 	debug, noSort, noClobber bool
+
+	printOsAbi, printExec     bool
+	setOsAbi                  string
+	setOsAbiSet               bool
+	clearExec, setExec        bool
+	noDefaultLib, addDebugTag bool
+}
+
+// prints reports whether any --print-* option was given.
+func (o *opts) prints() bool {
+	return o.printInterp || o.printRpath || o.printNeed || o.printSoname || o.printOsAbi || o.printExec
 }
 
 // maxArgFile bounds an @FILE argument. The point of @FILE is a value too long
@@ -125,7 +136,7 @@ func readLimited(name string) ([]byte, error) {
 
 // resolveArgs applies resolveArg to every option patchelf applies it to:
 // --set-interpreter, --set-soname, --set-rpath, --add-rpath, --add-needed,
-// --remove-needed and --output (--set-os-abi and --clear-symbol-version are
+// --remove-needed, --set-os-abi and --output (--clear-symbol-version is
 // refused as unsupported). Not --replace-needed, --allowed-rpath-prefixes,
 // --page-size or a file name, which patchelf takes literally.
 func resolveArgs(fl *pflag.FlagSet, o *opts) error {
@@ -140,6 +151,7 @@ func resolveArgs(fl *pflag.FlagSet, o *opts) error {
 		{"set-rpath", fl.Changed("set-rpath"), &o.setRpath},
 		{"add-rpath", fl.Changed("add-rpath"), &o.addRpath},
 		{"output", fl.Changed("output"), &o.output},
+		{"set-os-abi", fl.Changed("set-os-abi"), &o.setOsAbi},
 	} {
 		if !s.changed {
 			continue
@@ -167,7 +179,7 @@ func resolveArgs(fl *pflag.FlagSet, o *opts) error {
 
 // unsupportedFlags are patchelf operations elfpatch does not implement; they
 // are accepted so the refusal can say so, instead of "unknown flag".
-var unsupportedFlags = []string{"set-os-abi", "add-debug-tag", "no-default-lib", "clear-symbol-version", "rename-dynamic-symbols", "build-resolution-cache"}
+var unsupportedFlags = []string{"clear-symbol-version", "rename-dynamic-symbols", "build-resolution-cache"}
 
 // RootCmd builds the command.
 func RootCmd() *cobra.Command {
@@ -212,6 +224,13 @@ func RootCmd() *cobra.Command {
 	fl.StringArrayVar(&o.replaceNeeded, "replace-needed", nil, "LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)")
 	fl.BoolVar(&o.dryRun, "dry-run", false, "print the changes, verify them, write nothing")
 	fl.StringVar(&o.output, "output", "", "write the result here instead of replacing FILE")
+	fl.BoolVar(&o.printOsAbi, "print-os-abi", false, "print EI_OSABI of the ELF header")
+	fl.StringVar(&o.setOsAbi, "set-os-abi", "", "set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place")
+	fl.BoolVar(&o.printExec, "print-execstack", false, "print whether PT_GNU_STACK asks for an executable stack (X, - or ?)")
+	fl.BoolVar(&o.clearExec, "clear-execstack", false, "clear PF_X of PT_GNU_STACK, in place")
+	fl.BoolVar(&o.setExec, "set-execstack", false, "set PF_X of PT_GNU_STACK, in place")
+	fl.BoolVar(&o.noDefaultLib, "no-default-lib", false, "set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)")
+	fl.BoolVar(&o.addDebugTag, "add-debug-tag", false, "add a DT_DEBUG entry (grows the file)")
 	fl.BoolVar(&o.debug, "debug", false, "accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)")
 	fl.BoolVar(&o.noSort, "no-sort", false, "accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)")
 	fl.BoolVar(&o.noClobber, "no-clobber-old-sections", false, "accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)")
@@ -248,6 +267,7 @@ func run(cmd *cobra.Command, o *opts, files []string) error {
 	fl := cmd.Flags()
 	o.setInterpSet, o.setRpathSet = fl.Changed("set-interpreter") || fl.Changed("interpreter"), fl.Changed("set-rpath")
 	o.setSonameSet, o.addRpathSet = fl.Changed("set-soname"), fl.Changed("add-rpath")
+	o.setOsAbiSet = fl.Changed("set-os-abi")
 	for _, n := range unsupportedFlags {
 		if fl.Changed(n) {
 			return fmt.Errorf("--%s is not supported by elfpatch (see README)", n)
@@ -281,8 +301,9 @@ func run(cmd *cobra.Command, o *opts, files []string) error {
 	// --output is itself an operation: patchelf writes the file whatever the
 	// edits changed (alwaysWrite), so it makes edit() run even with none.
 	edits := o.setInterpSet || o.setRpathSet || o.addRpathSet || o.setSonameSet || o.removeRpath || o.shrink ||
-		len(o.removeNeeded) > 0 || len(o.replaceNeeded) > 0 || len(o.addNeeded) > 0 || o.output != ""
-	if !edits && !openOnly && !o.printInterp && !o.printRpath && !o.printNeed && !o.printSoname {
+		len(o.removeNeeded) > 0 || len(o.replaceNeeded) > 0 || len(o.addNeeded) > 0 || o.output != "" ||
+		o.setOsAbiSet || o.clearExec || o.setExec || o.noDefaultLib || o.addDebugTag
+	if !edits && !openOnly && !o.prints() {
 		return errors.New("nothing to do (try --help)")
 	}
 	for _, file := range files {
@@ -295,14 +316,14 @@ func run(cmd *cobra.Command, o *opts, files []string) error {
 
 func one(cmd *cobra.Command, o *opts, file string, edits, openOnly bool) error {
 	out := cmd.OutOrStdout()
-	if openOnly && !edits && !o.printInterp && !o.printRpath && !o.printNeed && !o.printSoname {
+	if openOnly && !edits && !o.prints() {
 		f, err := elfpatch.Open(file)
 		if err != nil {
 			return err
 		}
 		return f.Close()
 	}
-	if o.printInterp || o.printRpath || o.printNeed || o.printSoname {
+	if o.prints() {
 		f, err := elfpatch.Open(file)
 		if err != nil {
 			return err
@@ -317,6 +338,9 @@ func one(cmd *cobra.Command, o *opts, file string, edits, openOnly bool) error {
 				return elfpatch.ErrNoInterp
 			}
 			fmt.Fprintln(out, s)
+		}
+		if o.printOsAbi {
+			fmt.Fprintln(out, f.OSABI())
 		}
 		// patchelf exits 1 when asked for the search path, the needed
 		// libraries or (of a shared object) the soname of a file with no
@@ -340,6 +364,9 @@ func one(cmd *cobra.Command, o *opts, file string, edits, openOnly bool) error {
 				return err
 			}
 			fmt.Fprintln(out, s)
+		}
+		if o.printExec {
+			fmt.Fprintf(out, "execstack: %s\n", f.ExecStack())
 		}
 		if o.printNeed {
 			n, err := f.Needed()
@@ -366,6 +393,11 @@ func edit(cmd *cobra.Command, o *opts, file string) error {
 		// patchelf's order (patchElf2): soname, interpreter, one rpath
 		// operation (shrink, else remove, else set, else add), then the
 		// needed entries removed, replaced, added.
+		if o.setOsAbiSet {
+			if err := add(f.SetOSABI(o.setOsAbi)); err != nil {
+				return nil, err
+			}
+		}
 		if o.setSonameSet {
 			if err := add(f.SetSoname(o.setSoname)); err != nil {
 				return nil, err
@@ -373,6 +405,13 @@ func edit(cmd *cobra.Command, o *opts, file string) error {
 		}
 		if o.setInterpSet {
 			if err := add(f.SetInterpreter(o.setInterp)); err != nil {
+				return nil, err
+			}
+		}
+		// patchelf: print, else clear, else set (a print was served above, so
+		// --print-execstack wins over the two).
+		if !o.printExec && (o.clearExec || o.setExec) {
+			if err := add(f.SetExecStack(!o.clearExec)); err != nil {
 				return nil, err
 			}
 		}
@@ -403,6 +442,16 @@ func edit(cmd *cobra.Command, o *opts, file string) error {
 		}
 		if len(o.addNeeded) > 0 {
 			if err := add(f.AddNeeded(o.addNeeded...)); err != nil {
+				return nil, err
+			}
+		}
+		if o.noDefaultLib {
+			if err := add(f.NoDefaultLib()); err != nil {
+				return nil, err
+			}
+		}
+		if o.addDebugTag {
+			if err := add(f.AddDebugTag()); err != nil {
 				return nil, err
 			}
 		}

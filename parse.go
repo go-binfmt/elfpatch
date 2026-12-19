@@ -181,6 +181,8 @@ const (
 	tSoname
 	tRpath
 	tRunpath
+	tFlags1 // --no-default-lib put a DT_FLAGS_1 entry in .dynamic
+	tDebug  // --add-debug-tag put a DT_DEBUG entry in .dynamic
 )
 
 // Bytes returns the image (shared, not a copy).
