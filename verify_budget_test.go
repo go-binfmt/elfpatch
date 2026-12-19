@@ -12,13 +12,22 @@ import (
 // headers point at that same section (they overlap). The budget of the verifier
 // is len(data), which the layout returns.
 func budgetLayout(def bool, k, m, total, sections int) *layout {
+	return budgetLayoutStr(def, k, m, total, sections, 4)
+}
+
+// budgetLayoutStr is budgetLayout with a string table of pre bytes: the first
+// pre-1 are 'a', then a NUL, so that every name offset 0 names one long string.
+func budgetLayoutStr(def bool, k, m, total, sections, pre int) *layout {
 	rec, aux := 16, 16
 	if def {
 		rec, aux = 20, 8
 	}
 	o := binary.LittleEndian
-	data := make([]byte, 4+rec*k+aux*m) // data[0:4] is the string table
-	sec := data[4:]
+	data := make([]byte, pre+rec*k+aux*m) // data[0:pre] is the string table
+	for i := 0; i < pre-1; i++ {
+		data[i] = 'a'
+	}
+	sec := data[pre:]
 	chain := rec * k
 	left := total
 	for i := 0; i < k; i++ {
@@ -56,9 +65,9 @@ func budgetLayout(def bool, k, m, total, sections int) *layout {
 		typ = 0x6ffffffd
 	}
 	l := &layout{class: 64, order: o, data: data, names: []byte{0}}
-	l.sh = []shdr{{}, {typ: 3, off: 0, size: 4}}
+	l.sh = []shdr{{}, {typ: 3, off: 0, size: uint64(pre)}}
 	for s := 0; s < sections; s++ {
-		l.sh = append(l.sh, shdr{typ: typ, link: 1, off: 4, size: uint64(len(sec))})
+		l.sh = append(l.sh, shdr{typ: typ, link: 1, off: uint64(pre), size: uint64(len(sec))})
 	}
 	return l
 }
@@ -80,21 +89,21 @@ func TestVerifierVersionBudgets(t *testing.T) {
 				t.Fatalf("test setup: %d bytes need more than %d visits", n, k*m)
 			}
 			at := budgetLayout(def, k, m, n, 1)
-			if err := at.run(func() { collectStrings(at, nil) }); err != nil {
+			if err := at.run(func() { collectStrings(at) }); err != nil {
 				t.Fatalf("%d visits in %d bytes: %v", n, n, err)
 			}
 			over := budgetLayout(def, k, m, n+1, 1)
-			wantMsg(t, over.run(func() { collectStrings(over, nil) }), ErrVerify, "more than")
-			if err := over.run(func() { collectStrings(over, nil) }); err == nil || !strings.Contains(err.Error(), what) {
+			wantMsg(t, over.run(func() { collectStrings(over) }), ErrVerify, "more than")
+			if err := over.run(func() { collectStrings(over) }); err == nil || !strings.Contains(err.Error(), what) {
 				t.Fatalf("the refusal does not name %s: %v", what, err)
 			}
 			// two overlapping sections each within the budget, together over it
 			half := budgetLayout(def, k, m, n/2+1, 1)
-			if err := half.run(func() { collectStrings(half, nil) }); err != nil {
+			if err := half.run(func() { collectStrings(half) }); err != nil {
 				t.Fatalf("one section of %d visits: %v", n/2+1, err)
 			}
 			two := budgetLayout(def, k, m, n/2+1, 2)
-			wantMsg(t, two.run(func() { collectStrings(two, nil) }), ErrVerify, "more than")
+			wantMsg(t, two.run(func() { collectStrings(two) }), ErrVerify, "more than")
 		})
 	}
 }
