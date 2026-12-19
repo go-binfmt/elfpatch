@@ -298,6 +298,27 @@ func TestSetRpathRefusesADamagedResult(t *testing.T) {
 	}
 }
 
+// The search path read by tag is checked on its own: the edited entry is right
+// (string and tag) but a later DT_RUNPATH, which wins, reads another string.
+func TestSetRpathRefusesAShadowingRunpath(t *testing.T) {
+	t.Cleanup(func() { afterRpathWrite = nil })
+	afterRpathWrite = func(f *File, idx int) {
+		for i := len(f.dyn) - 1; i > idx; i-- {
+			if f.dyn[i].tag != 0 {
+				f.dyn[i].val = f.dyn[idx].val + 1
+				f.setTag(i, dtRunpath)
+				return
+			}
+		}
+		t.Error("no entry after the edited one to shadow it")
+	}
+	f := mustParse(t, bothImage(t, 64, false, true, true))
+	_, err := f.SetRpath("/n", false)
+	if !errors.Is(err, ErrVerify) {
+		t.Fatalf("want ErrVerify, got %v", err)
+	}
+}
+
 // tailImage is bothImage with the DT_RUNPATH pointing at a tail of the DT_RPATH
 // string, as a linker merges "/opt/runpath/aaa" and "/aaa": two references that
 // end at the same NUL (patchelf.cc:1913-1917 counts both).
