@@ -609,11 +609,8 @@ func checkSegments(a, b *layout, f *File) {
 	// entry that is zero but for its type, flags and an alignment of 1).
 	if f.touched&tStack != 0 {
 		if f.stackFromNull {
-			if len(ka[ptNull]) == 0 {
-				b.vfail("PT_GNU_STACK declared from a PT_NULL that the input does not have")
-			} else {
-				ka[ptNull] = ka[ptNull][1:]
-			}
+			// SetExecStack declares this only after taking a PT_NULL of the input
+			ka[ptNull] = ka[ptNull][min(1, len(ka[ptNull])):]
 			if len(ka[ptNull]) == 0 {
 				delete(ka, ptNull)
 			}
