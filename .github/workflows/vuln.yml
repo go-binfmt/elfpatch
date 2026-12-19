@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
-        with: { go-version: '1.27.4' }
+        with: { go-version: '1.27.5' }
       # No `set -o pipefail` and no bare exit status: govulncheck exits non-zero
       # over findings it has decided are NOT called, and zero over some it has,
       # which is why vulngate judges. The emptiness check is the other half: a
