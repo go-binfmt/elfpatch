@@ -125,12 +125,14 @@ a file with a `.note.nixos.ldcache` note, and `.gnu.version_r` names that live o
 `.dynstr`. Each is refused with nothing written.
 
 A file carrying both `DT_RPATH` and `DT_RUNPATH` is edited as patchelf does
-(`modifyRPath`, patchelf.cc 1798-1965): `--print-rpath` shows the `DT_RUNPATH`;
-`--set-rpath`, `--add-rpath` and `--shrink-rpath` update both entries (both
-point at the new string when it grows) unless `--force-rpath` converts the
-`DT_RUNPATH` into a `DT_RPATH`, which leaves two `DT_RPATH` entries, as in
-patchelf; `--remove-rpath` removes both. With several entries of one tag, the
-last one wins.
+(`modifyRPath`, patchelf.cc 1809-1970): `--print-rpath` shows the `DT_RUNPATH`;
+`--set-rpath`, `--add-rpath` and `--shrink-rpath` edit the `DT_RUNPATH`. When the
+new value does not fit, or the old string is shared, a new string is appended
+and both entries point at it; otherwise the `DT_RUNPATH` string is overwritten
+in place and a `DT_RPATH` with its own string keeps its old value.
+`--force-rpath` converts the `DT_RUNPATH` into a `DT_RPATH`, which leaves two
+`DT_RPATH` entries, as in patchelf; `--remove-rpath` removes both. With several
+entries of one tag, the last one wins.
 
 ### What "verified" means for a grown file
 

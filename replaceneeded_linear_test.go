@@ -10,8 +10,11 @@ import (
 )
 
 // oldReplaceNeeded is ReplaceNeeded as it was before the reference index: one
-// full reference walk per matching offset, plus writeSlot's own. It is the
-// oracle the linear version is compared with, and the baseline of the counts.
+// full reference walk per matching offset. It is the oracle the linear version
+// is compared with, and the baseline of the counts. It shares no judging code
+// with the new version: oracleShared has its own enclosure and its own walk of
+// .dynsym, version needs and definitions (only symCount, which sizes .dynsym,
+// and vaddrToOff are borrowed).
 func oldReplaceNeeded(f *File, old, new string) ([]Change, error) {
 	if new == "" || hasNUL(new) {
 		return nil, fmt.Errorf("elfpatch: invalid library name %q", new)
@@ -40,11 +43,14 @@ func oldReplaceNeeded(f *File, old, new string) ([]Change, error) {
 			}
 		}
 		done[e.val] = true
-		shared, _ := f.refsInto(e.val, uint64(len(s)), skip)
+		shared, rerr := oracleShared(f, e.val, uint64(len(s)), skip)
 		if len(new) <= len(s) && !shared {
-			if err := f.writeSlot("needed", e.val, len(s), new, skip); err != nil {
-				return nil, err
+			if rerr != nil {
+				return nil, rerr
 			}
+			buf := make([]byte, len(s))
+			copy(buf, new)
+			f.write(f.strOff+e.val, buf)
 			f.touched |= tNeeded
 			cs = append(cs, Change{"needed", old, new})
 			continue
@@ -62,6 +68,12 @@ func oldReplaceNeeded(f *File, old, new string) ([]Change, error) {
 		for range growIdx {
 			cs = append(cs, Change{"needed", old, new})
 		}
+	}
+	if len(cs) > 0 {
+		if f.renamed == nil {
+			f.renamed = map[string]string{}
+		}
+		f.renamed[old] = new
 	}
 	return cs, nil
 }
@@ -109,8 +121,8 @@ func TestReplaceNeededWalksReferencesOnce(t *testing.T) {
 	if _, err := oldReplaceNeeded(g, "libold.so", "libnew.so"); err != nil {
 		t.Fatal(err)
 	}
-	if passes != 2*m {
-		t.Fatalf("baseline made %d walks, want %d", passes, 2*m)
+	if passes != m {
+		t.Fatalf("baseline made %d walks, want %d", passes, m)
 	}
 	if !bytes.Equal(f.data, g.data) {
 		t.Fatal("linear and per-match versions wrote different bytes")
@@ -154,7 +166,7 @@ func TestReplaceNeededMatchesPerMatchVersion(t *testing.T) {
 			g := cloneFile(c.f)
 			wantCs, wantErr := oldReplaceNeeded(g, c.old, c.new)
 			gotCs, gotErr := c.f.ReplaceNeeded(c.old, c.new)
-			if fmt.Sprint(gotErr) != fmt.Sprint(wantErr) {
+			if errKind(gotErr) != errKind(wantErr) {
 				t.Fatalf("err %v, per-match version %v", gotErr, wantErr)
 			}
 			if !reflect.DeepEqual(gotCs, wantCs) {

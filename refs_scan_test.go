@@ -51,3 +51,31 @@ func TestRefsIntoScansOnce(t *testing.T) {
 		t.Fatalf("%d bytes scanned, more than one pass over %d bytes", scanned, len(str))
 	}
 }
+
+// TestRefsIntoScansOnce above guards only refsInto's single enclosure scan.
+// This test guards ReplaceNeeded as a whole: the scans of all m matches
+// together stay within about two passes over the table; m names, each behind a
+// long prefix with no NUL, would cost m times the table if every match
+// rescanned it. TestReplaceNeededWalksReferencesOnce guards the reference walk.
+func TestReplaceNeededScansTheTableOnce(t *testing.T) {
+	const m, prefix = 400, 200
+	var str []byte
+	str = append(str, 0)
+	var dyn []dynEnt
+	for i := 0; i < m; i++ {
+		str = append(str, bytes.Repeat([]byte{'p'}, prefix)...)
+		dyn = append(dyn, dynEnt{tag: dtNeeded, val: uint64(len(str))})
+		str = append(str, "libold.so"...)
+		str = append(str, 0)
+	}
+	f := &File{data: str, hasStr: true, strLen: uint64(len(str)), dyn: dyn}
+	var scanned int
+	t.Cleanup(func() { refsScanned = nil })
+	refsScanned = func(k int) { scanned += k }
+	if cs, err := f.ReplaceNeeded("libold.so", "a.so"); err != nil || len(cs) != m {
+		t.Fatalf("%d changes, err %v", len(cs), err)
+	}
+	if scanned == 0 || scanned > 2*len(str) {
+		t.Fatalf("%d bytes scanned for %d matches in a %d-byte table: want one pass, at most %d", scanned, m, len(str), 2*len(str))
+	}
+}
