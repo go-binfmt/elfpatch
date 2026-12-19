@@ -59,15 +59,21 @@ func TestArgFromFileErrors(t *testing.T) {
 	p := fixture(t)
 	d := t.TempDir()
 	huge := writeFile(t, d, "huge", strings.Repeat("a", maxArgFile+1))
-	for name, arg := range map[string]string{
-		"missing":   "@" + filepath.Join(d, "nope"),
-		"directory": "@" + d,
-		"nul":       "@" + writeFile(t, d, "nul", "a\x00b"),
-		"oversize":  "@" + huge,
+	for name, c := range map[string]struct{ arg, msg string }{
+		"missing":   {"@" + filepath.Join(d, "nope"), "reading argument file"},
+		"directory": {"@" + d, "not a regular file"},
+		"nul":       {"@" + writeFile(t, d, "nul", "a\x00b"), "NUL byte"},
+		"oversize":  {"@" + huge, "larger than"},
 	} {
 		before, _ := os.ReadFile(p)
-		if _, _, err := do(t, "--set-rpath", arg, p); err == nil {
-			t.Errorf("%s: no error", name)
+		if _, _, err := do(t, "--set-rpath", c.arg, p); err == nil || !strings.Contains(err.Error(), c.msg) {
+			t.Errorf("%s: %v, want %q", name, err, c.msg)
+		}
+		// every option that reads a file refuses the same way
+		for _, flag := range []string{"--remove-needed", "--add-needed", "--set-soname", "--add-rpath", "--set-interpreter", "--output"} {
+			if _, _, err := do(t, flag, c.arg, p); err == nil || !strings.Contains(err.Error(), c.msg) {
+				t.Errorf("%s %s: %v, want %q", flag, name, err, c.msg)
+			}
 		}
 		if after, _ := os.ReadFile(p); !bytes.Equal(before, after) {
 			t.Errorf("%s: the file changed", name)

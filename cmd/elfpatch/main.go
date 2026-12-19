@@ -95,19 +95,12 @@ func resolveArg(flag, v string) (string, error) {
 		return "", fmt.Errorf("--%s: reading argument file: %w", flag, err)
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return "", fmt.Errorf("--%s: reading argument file: %w", flag, err)
-	}
-	if !st.Mode().IsRegular() {
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
 		return "", fmt.Errorf("--%s: argument file %s is not a regular file", flag, name)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxArgFile+1))
-	if err != nil {
-		return "", fmt.Errorf("--%s: reading argument file: %w", flag, err)
-	}
-	if len(data) > maxArgFile {
-		return "", fmt.Errorf("--%s: argument file %s is larger than %d bytes", flag, name, maxArgFile)
+	if err != nil || len(data) > maxArgFile {
+		return "", fmt.Errorf("--%s: argument file %s cannot be read or is larger than %d bytes", flag, name, maxArgFile)
 	}
 	if bytes.IndexByte(data, 0) >= 0 {
 		return "", fmt.Errorf("--%s: argument file %s contains a NUL byte", flag, name)
