@@ -452,15 +452,17 @@ func writeThrough(dest string, out []byte) error {
 	if err != nil {
 		return err
 	}
-	n, err := fh.Write(out)
-	if cerr := fh.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil || n != len(out) {
+	// Write returns a non-nil error whenever it writes fewer bytes than asked.
+	if n, err := fh.Write(out); err != nil {
+		fh.Close()
 		return fmt.Errorf("elfpatch: writing %s: %d of %d bytes: %v", dest, n, len(out), err)
 	}
-	return nil
+	return closeOutput(fh)
 }
+
+// closeOutput closes the target of a write-through; a variable so a test can
+// make the close fail, which no FIFO does.
+var closeOutput = func(fh *os.File) error { return fh.Close() }
 
 // Path-level conveniences.
 

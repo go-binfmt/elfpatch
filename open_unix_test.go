@@ -75,8 +75,13 @@ func TestOutputToAFifoWritesThrough(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("writing to a FIFO output hangs")
 	}
-	if b := <-got; !bytes.Equal(b, wantBytes) {
-		t.Fatalf("the FIFO received %d bytes, want the %d of a regular output", len(b), len(wantBytes))
+	select {
+	case b := <-got:
+		if !bytes.Equal(b, wantBytes) {
+			t.Fatalf("the FIFO received %d bytes, want the %d of a regular output", len(b), len(wantBytes))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing came through the FIFO")
 	}
 	if st, err := os.Lstat(fifo); err != nil || st.Mode()&os.ModeNamedPipe == 0 {
 		t.Fatalf("the FIFO was replaced: %v, %v", st, err)
@@ -85,4 +90,86 @@ func TestOutputToAFifoWritesThrough(t *testing.T) {
 	if len(ents) != 3 { // in, want, fifo: no temp file left
 		t.Fatal(ents)
 	}
+}
+
+// A write-through that fails leaves the node as it was and no temp file, and
+// reports the failure instead of a success.
+func TestOutputToAFifoFailures(t *testing.T) {
+	img := elfgen.BuildLayout(elfgen.LSpec{Exec: true, Interp: "/lib/ld.so.1", Needed: []string{"libc.so.6"}, Rpath: "/a", Notes: true})
+	setup := func(t *testing.T) (src, fifo, dir string) {
+		dir = t.TempDir()
+		src = filepath.Join(dir, "in")
+		if err := os.WriteFile(src, img, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fifo = filepath.Join(dir, "fifo")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Skip(err)
+		}
+		return
+	}
+	intact := func(t *testing.T, fifo, dir string) {
+		t.Helper()
+		if st, err := os.Lstat(fifo); err != nil || st.Mode()&os.ModeNamedPipe == 0 {
+			t.Fatalf("the FIFO was replaced: %v, %v", st, err)
+		}
+		if ents, _ := os.ReadDir(dir); len(ents) != 2 {
+			t.Fatal("a temp file was left:", ents)
+		}
+	}
+	edit := func(f *File) ([]Change, error) { return f.SetRpath(long(200000), false) }
+
+	t.Run("open refused", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root opens anything")
+		}
+		src, fifo, dir := setup(t)
+		if err := os.Chmod(fifo, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Patch(src, Options{Output: fifo}, edit); err == nil {
+			t.Fatal("an unwritable output succeeded")
+		}
+		intact(t, fifo, dir)
+	})
+	t.Run("reader leaves", func(t *testing.T) {
+		src, fifo, dir := setup(t)
+		go func() {
+			fh, err := os.Open(fifo)
+			if err != nil {
+				return
+			}
+			fh.Read(make([]byte, 1))
+			fh.Close()
+		}()
+		done := make(chan error, 1)
+		go func() { _, err := Patch(src, Options{Output: fifo}, edit); done <- err }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("a broken pipe was reported as success")
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("hangs")
+		}
+		intact(t, fifo, dir)
+	})
+	t.Run("close fails", func(t *testing.T) {
+		src, fifo, dir := setup(t)
+		real := closeOutput
+		t.Cleanup(func() { closeOutput = real })
+		closeOutput = func(fh *os.File) error { fh.Close(); return syscall.EIO }
+		go func() { os.ReadFile(fifo) }()
+		done := make(chan error, 1)
+		go func() { _, err := Patch(src, Options{Output: fifo}, edit); done <- err }()
+		select {
+		case err := <-done:
+			if !errors.Is(err, syscall.EIO) {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("hangs")
+		}
+		intact(t, fifo, dir)
+	})
 }
