@@ -22,7 +22,7 @@ func (f *File) adopt(data []byte) error {
 		return fmt.Errorf("%w: the grown image does not parse: %v", ErrVerify, err)
 	}
 	g.allowed, g.touched, g.closer = f.allowed, f.touched, f.closer
-	g.osabi, g.stackFlags, g.stackFromNull = f.osabi, f.stackFlags, f.stackFromNull
+	g.osabi, g.stackFlags, g.stackFromNull, g.stackNew = f.osabi, f.stackFlags, f.stackFromNull, f.stackNew
 	g.forcedPage, g.renamed, g.sections = f.forcedPage, f.renamed, f.sections
 	g.grown = true
 	*f = *g
@@ -147,6 +147,23 @@ func (f *File) needsDyn() error {
 		return ErrNoDynamic
 	}
 	return nil
+}
+
+// addStack adds a PT_GNU_STACK header to a file with none and no spare PT_NULL,
+// as patchelf does (modifyExecstack ends in rewriteSections(true)): the program
+// header table grows by one entry, which the layout rewrite makes room for.
+func (f *File) addStack(old string, flags uint32) ([]Change, error) {
+	err := f.relayout(nil, func(l *layout) {
+		l.ph = append(l.ph, phdr{typ: ptGnuStack, flags: flags, align: 1})
+		l.setPhnum(len(l.ph))
+		l.force = true
+	})
+	if err != nil {
+		return nil, growErr("execstack", 0, 1, false, err)
+	}
+	f.stackFlags, f.stackNew = flags, true
+	f.touched |= tStack
+	return []Change{{"execstack", old, f.ExecStack()}}, nil
 }
 
 // growInterpreter replaces .interp by a larger section.

@@ -681,7 +681,11 @@ func checkSegments(a, b *layout, f *File) {
 	// with and, when there was none, the one spare PT_NULL that became it (an
 	// entry that is zero but for its type, flags and an alignment of 1).
 	if f.touched&tStack != 0 {
-		if f.stackFromNull {
+		if f.stackNew {
+			// the table grew by one entry: zero but for its type, flags and an
+			// alignment of 1
+			ka[ptGnuStack] = []phdr{{typ: ptGnuStack, flags: f.stackFlags, align: 1}}
+		} else if f.stackFromNull {
 			// SetExecStack declares this only after taking a PT_NULL of the input
 			ka[ptNull] = ka[ptNull][min(1, len(ka[ptNull])):]
 			if len(ka[ptNull]) == 0 {

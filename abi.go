@@ -102,9 +102,11 @@ func (f *File) ExecStack() string {
 	return "-"
 }
 
-// SetExecStack makes the stack executable or not, in place. patchelf appends a
-// new PT_GNU_STACK header (growing the file) when there is none; here a spare
-// PT_NULL header is reused, and a file with neither is refused with ErrNoSpace.
+// SetExecStack makes the stack executable or not. With no PT_GNU_STACK, a spare
+// PT_NULL header is reused (patchelf always adds one); with none, the program
+// header table is grown, as patchelf does. That growth moves the table, so it
+// needs the file to be growable: an executable with no other section to
+// replace is refused with a NoSpaceError, where patchelf 0.19.3 asserts.
 func (f *File) SetExecStack(exec bool) ([]Change, error) {
 	old := f.ExecStack()
 	flags := uint32(pfR | pfW)
@@ -120,7 +122,7 @@ func (f *File) SetExecStack(exec bool) ([]Change, error) {
 			}
 		}
 		if p == nil {
-			return nil, &NoSpaceError{Field: "execstack", Need: 1, Cause: fmt.Errorf("no PT_GNU_STACK and no spare program header")}
+			return f.addStack(old, flags)
 		}
 		// The whole entry is initialised, as patchelf's `header = {}` does: a
 		// spare PT_NULL may hold junk in the fields no one reads.

@@ -167,6 +167,7 @@ type File struct {
 	osabi         byte
 	stackFlags    uint32
 	stackFromNull bool
+	stackNew      bool // PT_GNU_STACK was added by growing the program header table
 
 	// Growth bookkeeping (phase 2). grown is set once an edit rewrote the
 	// layout: data is then a new image, and the verifier judges it by

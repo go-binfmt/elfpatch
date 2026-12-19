@@ -122,6 +122,7 @@ type layout struct {
 	basis   []int  // basis[i]: the id of the section symbol tables mean by index i
 	repl    map[string][]byte
 	forced  uint64 // --page-size
+	force   bool   // rewrite the tables although no section is replaced (patchelf rewriteSections(true))
 }
 
 func (l *layout) fail(format string, a ...any) {
@@ -704,7 +705,7 @@ func (l *layout) writeReplacedSections(curOff, startAddr, startOffset uint64) {
 }
 
 func (l *layout) rewriteSections() {
-	if len(l.repl) == 0 {
+	if len(l.repl) == 0 && !l.force {
 		return
 	}
 	switch l.etype {
