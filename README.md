@@ -113,7 +113,7 @@ now carrying the reason.
 |---|---|
 | `--set-interpreter` | in place when it fits (patchelf always relocates), else `.interp` moves |
 | `--set-rpath` (`--force-rpath`) | in place when it fits and nothing else shares the string; **else appended to `.dynstr`**; no entry yet: a `DT_RUNPATH` (`DT_RPATH`) is added |
-| `--add-rpath DIRS` | `old:DIRS` set as above; adds a `DT_RUNPATH` when there is none |
+| `--add-rpath DIRS` | `old:DIRS` set as above (a `DT_RUNPATH` wins over a `DT_RPATH` for `old`); adds a `DT_RUNPATH` when there is none |
 | `--set-soname` | shared objects only (patchelf ignores it on `ET_EXEC`): in place when it fits, else appended; none yet: `DT_SONAME` added |
 | `--add-needed LIB` | repeatable; names sorted and added at the **top** of `.dynamic`, so they are searched first (a name already needed is added again, as patchelf does) |
 | `--replace-needed OLD NEW` | in place when it fits and is unshared; else appended (a suffix of the old name just points into it), and the **version-needed** file names follow |
@@ -121,9 +121,16 @@ now carrying the reason.
 
 Not done: `--set-os-abi`, `--add-debug-tag`, `--no-default-lib`,
 `--clear-symbol-version`, `--rename-dynamic-symbols`, `--build-resolution-cache`,
-a file with a `.note.nixos.ldcache` note, a file with both `DT_RPATH` and
-`DT_RUNPATH` under `--set-rpath`, and `.gnu.version_r` names that live outside
+a file with a `.note.nixos.ldcache` note, and `.gnu.version_r` names that live outside
 `.dynstr`. Each is refused with nothing written.
+
+A file carrying both `DT_RPATH` and `DT_RUNPATH` is edited as patchelf does
+(`modifyRPath`, patchelf.cc 1798-1965): `--print-rpath` shows the `DT_RUNPATH`;
+`--set-rpath`, `--add-rpath` and `--shrink-rpath` update both entries (both
+point at the new string when it grows) unless `--force-rpath` converts the
+`DT_RUNPATH` into a `DT_RPATH`, which leaves two `DT_RPATH` entries, as in
+patchelf; `--remove-rpath` removes both. With several entries of one tag, the
+last one wins.
 
 ### What "verified" means for a grown file
 
