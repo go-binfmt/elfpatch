@@ -285,20 +285,73 @@ func TestSetRpathRefusesADamagedResult(t *testing.T) {
 		"entry loses its tag": func(f *File, idx int) { f.setTag(idx, dtNeeded) },
 	}
 	for name, damage := range damages {
-		for _, force := range []bool{false, true} { // under force with both tags the tag check is skipped
+		for _, force := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s-force%v", name, force), func(t *testing.T) {
 				afterRpathWrite = damage
 				f := mustParse(t, bothImage(t, 64, false, true, true))
 				_, err := f.SetRpath("/n", force)
-				if name == "entry loses its tag" && force {
-					return
-				}
 				if !errors.Is(err, ErrVerify) {
 					t.Fatalf("want ErrVerify, got %v", err)
 				}
 			})
 		}
 	}
+}
+
+// tailImage is bothImage with the DT_RUNPATH pointing at a tail of the DT_RPATH
+// string, as a linker merges "/opt/runpath/aaa" and "/aaa": two references that
+// end at the same NUL (patchelf.cc:1913-1917 counts both).
+func tailImage(t *testing.T, class int, be, exec bool) (b []byte, tail string) {
+	t.Helper()
+	f := mustParse(t, bothImage(t, class, be, exec, false))
+	run, _ := f.firstDyn(dtRunpath)
+	const skip = 12 // len("/opt/runpath")
+	w := f.entSize / 2
+	if class == 32 {
+		f.Order.PutUint32(f.data[f.dyn[run].off+w:], uint32(f.dyn[run].val+skip))
+	} else {
+		f.Order.PutUint64(f.data[f.dyn[run].off+w:], f.dyn[run].val+skip)
+	}
+	return f.Bytes(), bothRunpath[skip:]
+}
+
+// A set that fits must not overwrite a string another entry ends in: the
+// DT_RPATH "/opt/runpath/aaa..." would read "/opt/runpath/x" or worse.
+func TestBothTagsTailSharedSet(t *testing.T) {
+	eachBoth(t, func(t *testing.T, class int, be, exec bool) {
+		b, tail := tailImage(t, class, be, exec)
+		if rp, run := pathTags(t, b); len(rp) != 1 || rp[0] != bothRunpath || len(run) != 1 || run[0] != tail {
+			t.Fatalf("fixture: rpath %q runpath %q", rp, run)
+		}
+		f := mustParse(t, b)
+		if _, err := f.SetRpath("/x", false); err != nil {
+			t.Fatal(err)
+		}
+		// patchelf points both entries at the new "/x"; the old string is kept.
+		if rp, run := pathTags(t, f.Bytes()); len(rp) != 1 || rp[0] != "/x" || len(run) != 1 || run[0] != "/x" {
+			t.Fatalf("rpath %q runpath %q", rp, run)
+		}
+	})
+}
+
+// Under --force-rpath only the converted DT_RUNPATH entry changes; the former
+// DT_RPATH keeps its string, which a set in place would have damaged.
+func TestBothTagsTailSharedForce(t *testing.T) {
+	eachBoth(t, func(t *testing.T, class int, be, exec bool) {
+		b, _ := tailImage(t, class, be, exec)
+		f := mustParse(t, b)
+		cs, err := f.SetRpath("/x", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rp, run := pathTags(t, f.Bytes())
+		if len(run) != 0 || len(rp) != 2 || !slices.Contains(rp, bothRunpath) || !slices.Contains(rp, "/x") {
+			t.Fatalf("rpath %q runpath %q", rp, run)
+		}
+		if !slices.ContainsFunc(cs, func(c Change) bool { return c.Field == "rpath" && c.New == "/x" }) {
+			t.Fatalf("changes %v: the edited entry is a DT_RPATH now", cs)
+		}
+	})
 }
 
 // The value already there: nothing is written, but --force-rpath still converts

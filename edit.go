@@ -1,6 +1,7 @@
 package elfpatch
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -71,7 +72,19 @@ func (f *File) SetInterpreter(value string) ([]Change, error) {
 // corrupt that name. Checked: dynamic string tags, .dynsym names (count from
 // DT_HASH or DT_GNU_HASH), version needs and definitions.
 func (f *File) refsInto(start, n uint64, skip map[int]bool) (bool, error) {
-	hit := func(r uint64) bool { return r >= start && r-start < n }
+	// patchelf.cc:1913-1917 counts every reference whose string ends at the same
+	// NUL as this one: also a reference to a tail of it (a merged "/opt//x" and
+	// "/x"), not only one starting inside it.
+	end := start + n
+	hit := func(r uint64) bool {
+		if r >= start && r-start < n {
+			return true
+		}
+		if r >= start || !f.hasStr || end >= f.strLen {
+			return false
+		}
+		return bytes.IndexByte(f.data[f.strOff+r:f.strOff+end], 0) < 0
+	}
 	for i, e := range f.dyn {
 		switch e.tag {
 		case dtNeeded, dtSoname, dtRpath, dtRunpath, 0x7ffffffd, 0x7fffffff:
@@ -429,6 +442,11 @@ func (f *File) SetRpath(value string, force bool) ([]Change, error) {
 	if s, err := f.strAt(f.dyn[idx].val); err != nil || s != value {
 		return nil, fmt.Errorf("%w: search path reads back %q", ErrVerify, s)
 	}
+	// The edited entry carries the wanted tag whatever the other entries are.
+	if f.dyn[idx].tag != want {
+		return nil, fmt.Errorf("%w: the edited entry is %s, not %s", ErrVerify, tagName(f.dyn[idx].tag), tagName(want))
+	}
+	field = strings.ToLower(strings.TrimPrefix(tagName(f.dyn[idx].tag), "DT_"))
 	// Under force with both tags there are two DT_RPATH afterwards, which is
 	// patchelf's own result, so the first one is not necessarily the edited one.
 	if !(force && conv >= 0 && rp >= 0) {

@@ -21,7 +21,9 @@ import (
 
 // dualTags rewrites the DT_DEBUG entry of the ELF file at path into DT_RPATH
 // with the value of its DT_RUNPATH entry.
-func dualTags(t *testing.T, path string) {
+// With skip > 0 the DT_RUNPATH is then pointed skip bytes into that string, so
+// that it is a tail of the DT_RPATH string, as a linker merges them.
+func dualTags(t *testing.T, path string, skip uint64) {
 	t.Helper()
 	f, err := elf.Open(path)
 	if err != nil {
@@ -54,11 +56,12 @@ func dualTags(t *testing.T, path string) {
 		}
 	}
 	var runVal uint64
-	debugAt := -1
+	runAt, debugAt := -1, -1
 	for at := int(sec.Offset); at+2*word <= int(sec.Offset+sec.Size); at += 2 * word {
 		switch elf.DynTag(get(data[at:])) {
 		case elf.DT_RUNPATH:
 			runVal = get(data[at+word:])
+			runAt = at
 		case elf.DT_DEBUG:
 			debugAt = at
 		case elf.DT_NULL:
@@ -70,6 +73,7 @@ func dualTags(t *testing.T, path string) {
 	}
 	put(data[debugAt:], uint64(elf.DT_RPATH))
 	put(data[debugAt+word:], runVal)
+	put(data[runAt+word:], runVal+skip)
 	if err := os.WriteFile(path, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -93,18 +97,20 @@ func TestDifferentialBothTags(t *testing.T) {
 	os.Mkdir(lib, 0o755)
 	sh(t, dir, "gcc", "-shared", "-fPIC", "-Wl,-soname,libfoo.so.1", "-o", filepath.Join(lib, "libfoo.so.1"), "foo.c")
 
-	build := func(out, rpath string) string {
+	build := func(out, rpath string, skip uint64) string {
 		p := filepath.Join(dir, out)
 		sh(t, dir, "gcc", "-o", p, "main.c", "-L"+lib, "-l:libfoo.so.1", "-lm",
 			"-Wl,--enable-new-dtags", "-Wl,-rpath,"+rpath)
-		dualTags(t, p)
+		dualTags(t, p, skip)
 		return p
 	}
 	// "/x" is absolute and provides nothing (shrink empties it); the second one
 	// is non-absolute, so shrink keeps it, and it finds libfoo as it stands.
 	fixtures := map[string]string{
-		"short":  build("both-short", "/x"),
-		"origin": build("both-origin", "$ORIGIN/lib"),
+		"short":  build("both-short", "/x", 0),
+		"origin": build("both-origin", "$ORIGIN/lib", 0),
+		// DT_RPATH "/aa/bb/cc", DT_RUNPATH "/cc" inside the same string.
+		"tail": build("both-tail", "/aa/bb/cc", 6),
 	}
 	longRpath := "$ORIGIN/lib:" + strings.Repeat("/nonexistent/directory/with/a/long/name", 8)
 
@@ -138,6 +144,15 @@ func TestDifferentialBothTags(t *testing.T) {
 			bcase{tag + "/shrink-rpath with prefixes", "origin", with("--shrink-rpath", "--allowed-rpath-prefixes", "/usr"), true},
 		)
 	}
+	// A set that fits, on a string another entry ends in: patchelf grows .dynstr
+	// (1913-1920) and leaves the DT_RPATH string whole, even under --force-rpath.
+	cases = append(cases,
+		bcase{"tail/set-rpath fits", "tail", []string{"--set-rpath", "/q"}, false},
+		bcase{"tail/set-rpath fits force", "tail", []string{"--force-rpath", "--set-rpath", "/q"}, false},
+		bcase{"tail/set-rpath same length", "tail", []string{"--set-rpath", "/zz"}, false},
+		bcase{"tail/shrink-rpath", "tail", []string{"--shrink-rpath"}, false},
+		bcase{"tail/print-rpath only", "tail", []string{"--print-rpath"}, false},
+	)
 	cases = append(cases,
 		bcase{"remove-rpath", "short", []string{"--remove-rpath"}, false},
 		bcase{"remove-rpath force", "origin", []string{"--force-rpath", "--remove-rpath"}, false},

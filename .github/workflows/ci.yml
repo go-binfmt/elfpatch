@@ -33,7 +33,8 @@ jobs:
   # The layout engine is a port of patchelf 0.19.3. Against that release built
   # from its tag, the growth cases must agree on more than the semantic fields:
   # the same PT_LOAD flags, the same file size and the same program and section
-  # header tables (readelf -l -S), byte for byte in readelf's rendering.
+  # header tables (readelf -l -S), byte for byte in readelf's rendering. The
+  # both-tags edits (patchelf.cc 1801-1965) are compared against it as well.
   layout-oracle:
     runs-on: ubuntu-latest
     steps:
@@ -54,7 +55,7 @@ jobs:
           ELFPATCH_LAYOUT_STRICT: "1"
         run: |
           export ELFPATCH_PATCHELF="$RUNNER_TEMP/patchelf-build/src/patchelf"
-          go test -count=1 -v -run 'DifferentialGrowth' ./...
+          go test -count=1 -v -run 'DifferentialGrowth|DifferentialBothTags' ./...
 
   # 32-bit: every offset is an int there, and a bound that is only right in
   # 64 bits is the kind of bug a 64-bit lane cannot show. Runs natively on the
