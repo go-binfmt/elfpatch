@@ -57,11 +57,12 @@ func TestReadBackOfAClosedTempFileIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed.Close()
-	if err := grownCheck(orig, f)(closed); err == nil {
-		t.Error("grownCheck accepted a closed file")
+	// The read error itself, not a verdict that the bytes differ.
+	if err := grownCheck(orig, f)(closed); !errors.Is(err, os.ErrClosed) || errors.Is(err, ErrVerify) {
+		t.Errorf("grownCheck on a closed file: %v", err)
 	}
-	if err := inPlaceCheck(src, orig, len(orig), f)(closed); err == nil {
-		t.Error("inPlaceCheck accepted a closed file")
+	if err := inPlaceCheck(src, orig, len(orig), f)(closed); err == nil || errors.Is(err, ErrVerify) {
+		t.Errorf("inPlaceCheck on a closed file: %v", err)
 	}
 }
 
