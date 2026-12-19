@@ -326,7 +326,7 @@ func BuildLayout(s LSpec) []byte {
 	}
 	if s.NullPhdr {
 		// Every member but the type is junk: elf(5) leaves them undefined.
-		ph(0, 0xA5A5A5A5, 1<<31, 1<<30, 1<<30, 1<<30)
+		ph(0, 0x25A5A5A5, 1<<30, 1<<29, 1<<29, 1<<29)
 	}
 
 	// contents
