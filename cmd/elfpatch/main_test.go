@@ -185,6 +185,37 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+// TestAbiRefusals: the new edits refuse with the file left as it was.
+func TestAbiRefusals(t *testing.T) {
+	dir := t.TempDir()
+	noSlot := filepath.Join(dir, "noslot")
+	img := elfgen.BuildLayout(elfgen.LSpec{Class: 64, Interp: "/lib/ld.so", Needed: []string{"libc.so.6"}, Rpath: "/opt/x"})
+	if err := os.WriteFile(noSlot, img, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := fixture(t) // no section headers
+	for _, tc := range []struct {
+		args []string
+		file string
+		want string
+	}{
+		{[]string{"--set-execstack"}, noSlot, "no PT_GNU_STACK"},
+		{[]string{"--clear-execstack"}, noSlot, "no PT_GNU_STACK"},
+		{[]string{"--no-default-lib"}, p, "no section headers"},
+		{[]string{"--add-debug-tag"}, p, "no section headers"},
+	} {
+		before, _ := os.ReadFile(tc.file)
+		_, _, err := do(t, append(tc.args, tc.file)...)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%v: %v, want %q", tc.args, err, tc.want)
+		}
+		after, _ := os.ReadFile(tc.file)
+		if !bytes.Equal(before, after) {
+			t.Fatalf("%v: a refusal wrote", tc.args)
+		}
+	}
+}
+
 func TestVersionAndHelp(t *testing.T) {
 	out, _, err := do(t, "--version")
 	if err != nil || out != "elfpatch dev\n" {
