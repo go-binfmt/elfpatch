@@ -599,7 +599,7 @@ func checkSegments(a, b *layout) {
 		}
 	}
 	for _, p := range b.ph {
-		if p.typ == ptLoad || p.filesz == 0 {
+		if p.typ == ptLoad || p.typ == ptNull || p.filesz == 0 {
 			continue
 		}
 		l, ok := within(p.vaddr, p.filesz, false)

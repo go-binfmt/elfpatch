@@ -87,7 +87,10 @@ Every in-place write goes through the same checks:
 * **Parse by program headers** (`PT_INTERP`, `PT_DYNAMIC`, `PT_LOAD`), 32/64-bit,
   both byte orders; works on stripped files with no section headers. Every
   offset and size is checked against the file length without overflowing
-  `uint64`, and the whole file is capped at 2 GiB so it is safe on 32-bit.
+  `uint64`, and the whole file is capped at 2 GiB so it is safe on 32-bit. A
+  `PT_NULL` entry is unused (elf(5): its other members are undefined), so its
+  offset and size are not checked, not shifted by a growth and not verified;
+  the same range on any other kind of segment is refused.
 * **Shared strings are never overwritten.** Linkers merge string tails in
   `.dynstr`. Zero-padding a slot that another name points into (a `DT_NEEDED`, a
   `.dynsym` name, a version need/definition) would corrupt that name, so such
