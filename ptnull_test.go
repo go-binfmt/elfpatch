@@ -86,6 +86,9 @@ func TestGrowingEditsLeaveNullSegmentAlone(t *testing.T) {
 						t.Errorf("%s class %d be %v exec %v: %v", name, class, be, exec, err)
 						continue
 					}
+					if err := verifyGrown(img, f.data, f); err != nil {
+						t.Errorf("%s class %d be %v exec %v: verifier: %v", name, class, be, exec, err)
+					}
 					if !f.grown && name != "soname" { // an executable's soname may be rewritten in place
 						t.Errorf("%s class %d be %v exec %v: the edit did not grow the file", name, class, be, exec)
 					}
@@ -93,6 +96,51 @@ func TestGrowingEditsLeaveNullSegmentAlone(t *testing.T) {
 						t.Errorf("%s class %d be %v exec %v: PT_NULL %+v, was %+v", name, class, be, exec, got, want)
 					}
 				}
+			}
+		}
+	}
+}
+
+// The same entry with another type is checked: a segment with file content
+// that no PT_LOAD maps at its offset fails verification. Only the type differs
+// from the PT_NULL of the test above, which passes.
+func TestVerifierStillChecksAnUnmappedSegment(t *testing.T) {
+	for _, class := range []int{32, 64} {
+		for _, be := range []bool{false, true} {
+			var o binary.ByteOrder = binary.LittleEndian
+			if be {
+				o = binary.BigEndian
+			}
+			img := elfgen.BuildLayout(elfgen.LSpec{Class: class, BigEndian: be, Interp: "/lib/ld.so.1",
+				Needed: []string{"libm.so.6"}, Soname: "libx.so.1", NullPhdr: true})
+			phoff, phent, phnum := 52, 32, int(o.Uint16(img[44:]))
+			if class == 64 {
+				phoff, phent, phnum = 64, 56, int(o.Uint16(img[56:]))
+			}
+			p := img[phoff+(phnum-1)*phent:]
+			o.PutUint32(p, 7) // PT_TLS
+			if class == 32 {
+				o.PutUint32(p[4:], 0x40)
+				o.PutUint32(p[8:], 0xdead0000)
+				o.PutUint32(p[16:], 8)
+				o.PutUint32(p[20:], 8)
+				o.PutUint32(p[24:], 4)
+				o.PutUint32(p[28:], 1)
+			} else {
+				o.PutUint32(p[4:], 4)
+				o.PutUint64(p[48:], 1)
+				o.PutUint64(p[8:], 0x40)
+				o.PutUint64(p[16:], 0xdead0000)
+				o.PutUint64(p[32:], 8)
+				o.PutUint64(p[40:], 8)
+			}
+			f := mustParse(t, img)
+			if _, err := f.AddNeeded("libwithaverylongname.so.12"); err != nil {
+				t.Fatal(err)
+			}
+			err := verifyGrown(img, f.data, f)
+			if !errors.Is(err, ErrVerify) || !strings.Contains(err.Error(), "is not mapped") {
+				t.Errorf("class %d be %v: %v, want a verification error naming the unmapped segment", class, be, err)
 			}
 		}
 	}
