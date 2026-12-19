@@ -110,6 +110,19 @@ func TestOutputWithoutChange(t *testing.T) {
 	}
 }
 
+// A copy that cannot be written is an error, not a silent success.
+func TestOutputWithoutChangeCannotWrite(t *testing.T) {
+	p := fixture(t)
+	out := filepath.Join(t.TempDir(), "no-such-dir", "out")
+	_, _, err := do(t, "--set-rpath", "/opt/placeholder/aaaaaaaaaaaaaaaaaaaa", "--output", out, p)
+	if err == nil {
+		t.Fatal("an unwritable --output was reported as a success")
+	}
+	if _, _, err := do(t, "--output", out, p); err == nil {
+		t.Fatal("an unwritable --output alone was reported as a success")
+	}
+}
+
 func TestOutputAlone(t *testing.T) {
 	p := fixture(t)
 	out := filepath.Join(t.TempDir(), "out")
