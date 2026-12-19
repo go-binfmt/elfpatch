@@ -83,9 +83,7 @@ func TestGrowingEditsLeaveNullSegmentAlone(t *testing.T) {
 					}
 					f := mustParse(t, slices.Clone(img))
 					if err := edit(f); err != nil {
-						if strings.Contains(err.Error(), "verification") {
-							t.Errorf("%s class %d be %v exec %v: %v", name, class, be, exec, err)
-						}
+						t.Errorf("%s class %d be %v exec %v: %v", name, class, be, exec, err)
 						continue
 					}
 					if !f.grown && name != "soname" { // an executable's soname may be rewritten in place
