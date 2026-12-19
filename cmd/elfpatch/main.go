@@ -90,22 +90,37 @@ func resolveArg(flag, v string) (string, error) {
 	if !ok {
 		return v, nil
 	}
-	f, err := os.Open(name)
+	// Judge the kind BEFORE opening, as openRegular does: opening a FIFO with
+	// no writer blocks forever.
+	st, err := os.Stat(name)
 	if err != nil {
 		return "", fmt.Errorf("--%s: reading argument file: %w", flag, err)
 	}
-	defer f.Close()
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+	if !st.Mode().IsRegular() {
 		return "", fmt.Errorf("--%s: argument file %s is not a regular file", flag, name)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxArgFile+1))
-	if err != nil || len(data) > maxArgFile {
-		return "", fmt.Errorf("--%s: argument file %s cannot be read or is larger than %d bytes", flag, name, maxArgFile)
+	data, err := readLimited(name)
+	if err != nil {
+		return "", fmt.Errorf("--%s: reading argument file: %w", flag, err)
+	}
+	if len(data) > maxArgFile {
+		return "", fmt.Errorf("--%s: argument file %s is larger than %d bytes", flag, name, maxArgFile)
 	}
 	if bytes.IndexByte(data, 0) >= 0 {
 		return "", fmt.Errorf("--%s: argument file %s contains a NUL byte", flag, name)
 	}
 	return string(data), nil
+}
+
+// readLimited reads at most maxArgFile+1 bytes of name, so the caller can tell
+// a file over the bound without reading the rest.
+func readLimited(name string) ([]byte, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxArgFile+1))
 }
 
 // resolveArgs applies resolveArg to every option patchelf applies it to:
@@ -243,7 +258,9 @@ func run(cmd *cobra.Command, o *opts, files []string) error {
 	}
 	// patchelf only sets the interpreter when the value is not empty
 	// (patchelf.cc 2999): `--set-interpreter ""`, or an empty @FILE, is a no-op.
-	emptyInterp := o.setInterpSet && o.setInterp == ""
+	// Like an empty --output, it still opens and parses each FILE (a missing or
+	// non-ELF one is an error), it just changes nothing.
+	openOnly := (o.setInterpSet && o.setInterp == "") || (fl.Changed("output") && o.output == "")
 	if o.setInterp == "" {
 		o.setInterpSet = false
 	}
@@ -265,19 +282,26 @@ func run(cmd *cobra.Command, o *opts, files []string) error {
 	// edits changed (alwaysWrite), so it makes edit() run even with none.
 	edits := o.setInterpSet || o.setRpathSet || o.addRpathSet || o.setSonameSet || o.removeRpath || o.shrink ||
 		len(o.removeNeeded) > 0 || len(o.replaceNeeded) > 0 || len(o.addNeeded) > 0 || o.output != ""
-	if !edits && !emptyInterp && !o.printInterp && !o.printRpath && !o.printNeed && !o.printSoname {
+	if !edits && !openOnly && !o.printInterp && !o.printRpath && !o.printNeed && !o.printSoname {
 		return errors.New("nothing to do (try --help)")
 	}
 	for _, file := range files {
-		if err := one(cmd, o, file, edits); err != nil {
+		if err := one(cmd, o, file, edits, openOnly); err != nil {
 			return fmt.Errorf("%s: %w", file, err)
 		}
 	}
 	return nil
 }
 
-func one(cmd *cobra.Command, o *opts, file string, edits bool) error {
+func one(cmd *cobra.Command, o *opts, file string, edits, openOnly bool) error {
 	out := cmd.OutOrStdout()
+	if openOnly && !edits && !o.printInterp && !o.printRpath && !o.printNeed && !o.printSoname {
+		f, err := elfpatch.Open(file)
+		if err != nil {
+			return err
+		}
+		return f.Close()
+	}
 	if o.printInterp || o.printRpath || o.printNeed || o.printSoname {
 		f, err := elfpatch.Open(file)
 		if err != nil {

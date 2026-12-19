@@ -61,11 +61,17 @@ Command-line behaviours taken from patchelf 0.19.3, checked against it by the
   `--page-size` and the FILE arguments are taken literally. Where patchelf reads
   anything, elfpatch bounds it: a missing or unreadable file, a directory or
   other non-regular file, a file over 4 MiB or one holding a NUL byte is an
-  error, exit 1, nothing written.
+  error, exit 1, nothing written; a FIFO is refused without being opened, so it
+  cannot hang. An empty `@FILE` is an empty value: for `--set-interpreter` it
+  changes nothing (the FILE is still opened and parsed), and for `--add-needed`
+  it is refused, as is an empty library name given directly.
 * **`--output` always writes.** With nothing to change (`--set-rpath` to the
   current value, `--remove-needed` of a library not needed, `--print-*`, or
   `--output` alone) the input is still copied to the output, atomically, keeping
-  its mode and verified like any other write. `--dry-run` writes nothing.
+  its mode and verified like any other write. `--dry-run` writes nothing. A
+  symlink at the output path is written through, as patchelf does: the link
+  stays and the file it points to is replaced (a dangling link is replaced).
+  An empty `--output ""` writes nothing and exits 0, the FILE still being parsed.
 * **No `.dynamic`.** `--print-rpath`, `--print-needed` and `--print-soname`
   (on a shared object) of a file with no dynamic section fail with exit 1 and
   "no .dynamic: the input file is most likely statically linked", as patchelf

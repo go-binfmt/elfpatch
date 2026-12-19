@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,21 +43,26 @@ func refPatchelf(t *testing.T) string {
 		t.Skipf("the CLI differential lane needs "+format, a...)
 		return ""
 	}
-	// A binary named by ELFPATCH_PATCHELF is trusted to be 0.19.3: the CI job
-	// builds it from the tag with cmake, and that build prints "patchelf" with
-	// no version. One found on PATH must say which release it is.
-	if p := os.Getenv("ELFPATCH_PATCHELF"); p != "" {
-		return p
-	}
-	p, err := exec.LookPath("patchelf")
-	if err != nil {
-		return give("patchelf on PATH or ELFPATCH_PATCHELF")
+	p := os.Getenv("ELFPATCH_PATCHELF")
+	if p == "" {
+		var err error
+		if p, err = exec.LookPath("patchelf"); err != nil {
+			return give("patchelf on PATH or ELFPATCH_PATCHELF")
+		}
 	}
 	out, err := exec.Command(p, "--version").Output()
 	if err != nil {
 		return give("%s --version: %v", p, err)
 	}
-	if got := strings.TrimSpace(string(out)); got != refVersion {
+	got := strings.TrimSpace(string(out))
+	// The CI job builds the reference with cmake from a pinned commit, and that
+	// build prints "patchelf" with no version: only there, where the pin is
+	// declared, is that accepted. Any other binary must say it is 0.19.3, so a
+	// neighbouring release cannot pass.
+	if got == "patchelf" && os.Getenv("ELFPATCH_PATCHELF_PINNED") == "2b4b49d36b62690860414dd127f567be4f1f3208" {
+		return p
+	}
+	if got != refVersion {
 		return give("%s, this is %q", refVersion, got)
 	}
 	return p
@@ -80,6 +86,26 @@ func bare() []byte {
 	return b
 }
 
+// noDynamic keeps the section headers of a dynamic image but takes away what
+// both tools look for: the section is renamed (patchelf finds .dynamic by name)
+// and every PT_DYNAMIC becomes PT_NULL (elfpatch tests the segment), so the
+// section header table, which patchelf requires, is a real one.
+func noDynamic(img []byte) []byte {
+	b := slices.Clone(img)
+	if i := bytes.Index(b, []byte(".dynamic\x00")); i >= 0 {
+		b[i+7] = 'x'
+	}
+	phoff := int(binary.LittleEndian.Uint64(b[32:]))
+	phentsize := int(binary.LittleEndian.Uint16(b[54:]))
+	for i := 0; i < int(binary.LittleEndian.Uint16(b[56:])); i++ {
+		p := phoff + i*phentsize
+		if binary.LittleEndian.Uint32(b[p:]) == 2 { // PT_DYNAMIC
+			binary.LittleEndian.PutUint32(b[p:], 0)
+		}
+	}
+	return b
+}
+
 func cliFixtures(t *testing.T) map[string][]byte {
 	t.Helper()
 	// Images with section headers: patchelf finds .dynamic by section name.
@@ -91,6 +117,8 @@ func cliFixtures(t *testing.T) map[string][]byte {
 		"dyn":  dyn,
 		"so":   dyn,
 		"bare": bare(),
+		// with section headers, so patchelf's own view of .dynamic is exercised
+		"nodyn": noDynamic(dyn),
 	}
 }
 
@@ -205,6 +233,17 @@ func TestDifferentialCLI(t *testing.T) {
 		{name: "print-needed, no .dynamic", fixture: "bare", args: []string{"--print-needed", "{f}"}},
 		{name: "print-soname, no .dynamic", fixture: "bare", args: []string{"--print-soname", "{f}"}},
 		{name: "print-interpreter, no .dynamic", fixture: "bare", args: []string{"--print-interpreter", "{f}"}},
+		{name: "print-rpath, sections but no .dynamic", fixture: "nodyn", args: []string{"--print-rpath", "{f}"}},
+		{name: "print-needed, sections but no .dynamic", fixture: "nodyn", args: []string{"--print-needed", "{f}"}},
+		{name: "print-soname, sections but no .dynamic", fixture: "nodyn", args: []string{"--print-soname", "{f}"}},
+		{name: "print-interpreter, sections but no .dynamic", fixture: "nodyn", args: []string{"--print-interpreter", "{f}"}},
+		// an empty value changes nothing but the file is still opened
+		{name: "set-interpreter empty", fixture: "dyn", args: []string{"--set-interpreter", "", "{f}"}, sameBytes: []string{"f"}},
+		{name: "set-interpreter empty, missing file", fixture: "dyn", args: []string{"--set-interpreter", "", "{d}/missing"}},
+		{name: "set-interpreter empty, not ELF", fixture: "dyn", files: map[string]string{"t": "not an ELF file\n"}, args: []string{"--set-interpreter", "", "{d}/t"}},
+		{name: "set-interpreter empty @FILE, missing file", fixture: "dyn", files: map[string]string{"e": ""}, args: []string{"--set-interpreter", "@{d}/e", "{d}/missing"}},
+		{name: "output empty", fixture: "dyn", args: []string{"--output", "", "{f}"}, sameBytes: []string{"f"}},
+		{name: "output empty, missing file", fixture: "dyn", args: []string{"--output", "", "{d}/missing"}},
 		{name: "print-rpath, dynamic", fixture: "dyn", args: []string{"--print-rpath", "{f}"}},
 		{name: "print-needed, dynamic", fixture: "dyn", args: []string{"--print-needed", "{f}"}},
 
