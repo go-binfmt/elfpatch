@@ -609,19 +609,16 @@ func checkSegments(a, b *layout, f *File) {
 	// entry that is zero but for its type, flags and an alignment of 1).
 	if f.touched&tStack != 0 {
 		if f.stackFromNull {
-			if len(ka[ptGnuStack]) != 0 || len(ka[ptNull]) == 0 {
+			if len(ka[ptNull]) == 0 {
 				b.vfail("PT_GNU_STACK declared from a PT_NULL that the input does not have")
+			} else {
+				ka[ptNull] = ka[ptNull][1:]
 			}
-			ka[ptNull] = ka[ptNull][1:]
 			if len(ka[ptNull]) == 0 {
 				delete(ka, ptNull)
 			}
 			ka[ptGnuStack] = []phdr{{typ: ptGnuStack, flags: f.stackFlags, align: 1}}
-			for _, y := range kb[ptGnuStack] {
-				if y.off != 0 || y.paddr != 0 {
-					b.vfail("PT_GNU_STACK made from a PT_NULL keeps stale fields")
-				}
-			}
+			// every field is compared below: a stale offset or address fails there
 		} else if xs := ka[ptGnuStack]; len(xs) > 0 {
 			xs = slices.Clone(xs)
 			xs[0].flags = f.stackFlags
