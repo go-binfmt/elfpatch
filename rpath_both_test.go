@@ -94,6 +94,18 @@ func TestBothTagsPrint(t *testing.T) {
 	})
 }
 
+// With neither tag there is no search path, and no error.
+func TestNoTagsPrint(t *testing.T) {
+	f := mustParse(t, bothImage(t, 64, false, true, false))
+	if _, err := f.RemoveRpath(); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := f.SearchPath()
+	if err != nil || ok || got != "" {
+		t.Fatalf("SearchPath = %q %v %v, want none", got, ok, err)
+	}
+}
+
 // A DT_RPATH and a DT_RUNPATH on one string are two references to it, so
 // patchelf (patchelf.cc:1913-1920) treats the string as shared and always
 // appends: the new value goes to .dynstr and both entries point at it.
