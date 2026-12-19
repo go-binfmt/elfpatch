@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math/bits"
 	"os"
 	"slices"
 	"strings"
@@ -72,26 +73,16 @@ func (f *File) SetInterpreter(value string) ([]Change, error) {
 // corrupt that name. Checked: dynamic string tags, .dynsym names (count from
 // DT_HASH or DT_GNU_HASH), version needs and definitions.
 func (f *File) refsInto(start, n uint64, skip map[int]bool) (bool, error) {
+	if refPasses != nil {
+		refPasses()
+	}
 	// patchelf.cc:1913-1917 counts every reference whose string ends at the same
 	// NUL as this range: also a reference to a longer string that contains it
 	// (a merged "/opt//x" holding "/x"), not only one starting inside it. Such a
 	// string begins at `first`, after the last NUL before start, and the range
 	// must hold no NUL; both are found once, so the cost stays linear however
 	// many references there are.
-	end := start + n
-	first, enclosed := start, false
-	if f.hasStr && start <= f.strLen && end < f.strLen {
-		if refsScanned != nil {
-			refsScanned(int(n))
-		}
-		if bytes.IndexByte(f.data[f.strOff+start:f.strOff+end], 0) < 0 {
-			first = uint64(bytes.LastIndexByte(f.data[f.strOff:f.strOff+start], 0) + 1)
-			enclosed = true
-			if refsScanned != nil {
-				refsScanned(int(start - first + 1))
-			}
-		}
-	}
+	first, enclosed := f.enclosure(start, n)
 	hit := func(r uint64) bool {
 		if r >= start && r-start < n {
 			return true
@@ -111,9 +102,122 @@ func (f *File) refsInto(start, n uint64, skip map[int]bool) (bool, error) {
 	return found, err
 }
 
+// enclosure returns where the references that hit [start, start+n) begin:
+// start itself, or, when the range holds no NUL and so is the tail of a longer
+// string, the start of that string (enclosed true).
+func (f *File) enclosure(start, n uint64) (first uint64, enclosed bool) {
+	end := start + n
+	first = start
+	if f.hasStr && start <= f.strLen && end < f.strLen {
+		if refsScanned != nil {
+			refsScanned(int(n))
+		}
+		if bytes.IndexByte(f.data[f.strOff+start:f.strOff+end], 0) < 0 {
+			first = uint64(bytes.LastIndexByte(f.data[f.strOff:f.strOff+start], 0) + 1)
+			enclosed = true
+			if refsScanned != nil {
+				refsScanned(int(start - first + 1))
+			}
+		}
+	}
+	return first, enclosed
+}
+
+// refIndex is every dynstr reference of the file, sorted, collected in one
+// walk: what refsInto finds one range at a time. err is the foreign-name walk's
+// error; the references it delivered before failing are kept, as refsInto keeps
+// them.
+//
+// Memory is linear in the file whatever its chains look like: k Verneed records
+// may share one chain of k Vernaux, so the walk can visit k*k references. The
+// dynamic entries are kept with their multiplicity (sharedNeeded subtracts the
+// k that are the renamed ones); the foreign references are only a set, held as
+// a bitmap over .dynstr and listed once, sorted. A foreign reference at or
+// beyond .dynstr's end is dropped: a range judged here ends before it, since
+// strAt found its NUL inside .dynstr.
+//
+// read marks the file bytes the foreign walk read (.dynsym, Verneed, Vernaux,
+// Verdef, Verdaux), one bit per byte. The index is built before any write, so
+// it describes the file as it was; a write into a byte it read would make it
+// stale. overlapsRead lets the caller refuse that, as the per-match walk did.
+type refIndex struct {
+	dyn     []uint64 // dynamic-entry references, sorted, with repeats
+	foreign []uint64 // foreign references inside .dynstr, sorted, unique
+	read    []uint64 // bitmap over the file's bytes
+	err     error
+}
+
+func (f *File) buildRefIndex() refIndex {
+	if refPasses != nil {
+		refPasses()
+	}
+	var ix refIndex
+	for _, e := range f.dyn {
+		switch e.tag {
+		case dtNeeded, dtSoname, dtRpath, dtRunpath, 0x7ffffffd, 0x7fffffff:
+			ix.dyn = append(ix.dyn, e.val)
+		}
+	}
+	slices.Sort(ix.dyn)
+	seen := make([]uint64, f.strLen/64+1)
+	ix.read = make([]uint64, uint64(len(f.data))/64+1)
+	f.readSpan = func(off, n uint64) {
+		for b := off; b < off+n && b < uint64(len(f.data)); b++ {
+			ix.read[b/64] |= 1 << (b % 64)
+		}
+	}
+	ix.err = f.eachForeignName(func(r uint64) {
+		if r < f.strLen {
+			seen[r/64] |= 1 << (r % 64)
+		}
+	})
+	f.readSpan = nil
+	for w, word := range seen {
+		for ; word != 0; word &= word - 1 {
+			ix.foreign = append(ix.foreign, uint64(w)*64+uint64(bits.TrailingZeros64(word)))
+		}
+	}
+	return ix
+}
+
+// overlapsRead reports whether file bytes [off, off+n) include one the foreign
+// walk read.
+func (ix refIndex) overlapsRead(off, n uint64) bool {
+	for b := off; b < off+n; b++ {
+		if b/64 < uint64(len(ix.read)) && ix.read[b/64]>>(b%64)&1 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// sharedNeeded reports what refsInto(start, n, skip) reports when skip is the k
+// DT_NEEDED entries whose value is start: whether a reference other than those
+// k hits the range. They all lie at start, inside the hit interval when n > 0.
+func (f *File) sharedNeeded(ix refIndex, start, n uint64, k int) bool {
+	lo, _ := f.enclosure(start, n)
+	hi := start + n
+	a, _ := slices.BinarySearch(ix.dyn, lo)
+	b, _ := slices.BinarySearch(ix.dyn, hi)
+	got := b - a
+	if n == 0 {
+		// An empty range holds no reference of its own; only an enclosing
+		// string's tail can be hit, and the entries at start are not in it.
+		k = 0
+	}
+	if got-k > 0 {
+		return true
+	}
+	c, _ := slices.BinarySearch(ix.foreign, lo)
+	return c < len(ix.foreign) && ix.foreign[c] < hi
+}
+
 // refsScanned is a test seam: refsInto reports the bytes of .dynstr it scans,
 // so a test can bound the work without a clock.
 var refsScanned func(n int)
+
+// refPasses is a test seam called once per full walk of the file's references.
+var refPasses func()
 
 func (f *File) u32(off uint64) (uint32, bool) {
 	if !inRange(off, 4, uint64(len(f.data))) {
@@ -147,6 +251,9 @@ func (f *File) eachForeignName(fn func(uint64)) error {
 		}
 		if !inRange(so, count*ent, uint64(len(f.data))) {
 			return corrupt(".dynsym of %d entries outside file", count)
+		}
+		if f.readSpan != nil {
+			f.readSpan(so, count*ent)
 		}
 		for i := uint64(0); i < count; i++ {
 			fn(uint64(f.Order.Uint32(f.data[so+i*ent:])))
@@ -184,6 +291,9 @@ func (f *File) walkVer(vaddr, num uint64, fn func(uint64)) error {
 		if !inRange(off, 16, uint64(len(f.data))) {
 			return corrupt("Verneed outside file")
 		}
+		if f.readSpan != nil {
+			f.readSpan(off, 16)
+		}
 		cnt := uint64(f.Order.Uint16(f.data[off+2:]))
 		file, _ := f.u32(off + fileAt)
 		fn(uint64(file))
@@ -193,6 +303,9 @@ func (f *File) walkVer(vaddr, num uint64, fn func(uint64)) error {
 		for j := uint64(0); j < cnt; j++ {
 			if !inRange(ao, 16, uint64(len(f.data))) {
 				return corrupt("Vernaux outside file")
+			}
+			if f.readSpan != nil {
+				f.readSpan(ao, 16)
 			}
 			name, _ := f.u32(ao + nameAt)
 			fn(uint64(name))
@@ -222,6 +335,9 @@ func (f *File) walkDef(vaddr, num uint64, fn func(uint64)) error {
 		if !inRange(off, 20, uint64(len(f.data))) {
 			return corrupt("Verdef outside file")
 		}
+		if f.readSpan != nil {
+			f.readSpan(off, 20)
+		}
 		cnt := uint64(f.Order.Uint16(f.data[off+6:]))
 		aux, _ := f.u32(off + 12)
 		next, _ := f.u32(off + 16)
@@ -229,6 +345,9 @@ func (f *File) walkDef(vaddr, num uint64, fn func(uint64)) error {
 		for j := uint64(0); j < cnt; j++ {
 			if !inRange(ao, 8, uint64(len(f.data))) {
 				return corrupt("Verdaux outside file")
+			}
+			if f.readSpan != nil {
+				f.readSpan(ao, 8)
 			}
 			name, _ := f.u32(ao)
 			fn(uint64(name))
@@ -563,6 +682,10 @@ func (f *File) ReplaceNeeded(old, new string) ([]Change, error) {
 	done := map[uint64]bool{}
 	var cs []Change
 	var growIdx []int
+	// The references and the DT_NEEDED entries by offset are collected once, so
+	// the cost is linear in the entries however many distinct offsets match.
+	var neededAt map[uint64][]int
+	var ix refIndex
 	for _, e := range f.dyn {
 		if e.tag != dtNeeded || done[e.val] {
 			continue
@@ -574,25 +697,33 @@ func (f *File) ReplaceNeeded(old, new string) ([]Change, error) {
 		if s != old {
 			continue
 		}
-		skip := map[int]bool{}
-		for j, e2 := range f.dyn {
-			if e2.tag == dtNeeded && e2.val == e.val {
-				skip[j] = true
+		if neededAt == nil {
+			neededAt = map[uint64][]int{}
+			for j, e2 := range f.dyn {
+				if e2.tag == dtNeeded {
+					neededAt[e2.val] = append(neededAt[e2.val], j)
+				}
 			}
+			ix = f.buildRefIndex()
 		}
+		idx := neededAt[e.val]
 		done[e.val] = true
-		shared, _ := f.refsInto(e.val, uint64(len(s)), skip) // an unjudgeable fit is refused by writeSlot below
+		shared := f.sharedNeeded(ix, e.val, uint64(len(s)), len(idx))
 		if len(new) <= len(s) && !shared {
-			if err := f.writeSlot("needed", e.val, len(s), new, skip); err != nil {
-				return nil, err
+			if ix.err != nil { // an unjudgeable fit is refused, as writeSlot refuses it
+				return nil, ix.err
 			}
+			if ix.overlapsRead(f.strOff+e.val, uint64(len(s))) {
+				return nil, fmt.Errorf("%w: a symbol or version table overlaps the needed string", ErrAmbiguous)
+			}
+			buf := make([]byte, len(s))
+			copy(buf, new)
+			f.write(f.strOff+e.val, buf)
 			f.touched |= tNeeded
 			cs = append(cs, Change{"needed", old, new})
 			continue
 		}
-		for j := range skip {
-			growIdx = append(growIdx, j)
-		}
+		growIdx = append(growIdx, idx...)
 	}
 	if len(growIdx) > 0 {
 		slices.Sort(growIdx)

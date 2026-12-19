@@ -165,9 +165,10 @@ type File struct {
 	// layout: data is then a new image, and the verifier judges it by
 	// structure instead of by declared byte ranges.
 	grown      bool
-	forcedPage uint64            // --page-size, 0 = by e_machine
-	sections   []string          // sections an edit replaced (.interp, .dynstr, .dynamic)
-	renamed    map[string]string // DT_NEEDED renames, for the version-needed check
+	forcedPage uint64              // --page-size, 0 = by e_machine
+	sections   []string            // sections an edit replaced (.interp, .dynstr, .dynamic)
+	renamed    map[string]string   // DT_NEEDED renames, for the version-needed check
+	readSpan   func(off, n uint64) // set while buildRefIndex walks: the file bytes the walk reads
 }
 
 type rng struct{ off, end uint64 }
