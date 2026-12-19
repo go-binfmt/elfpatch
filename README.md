@@ -47,6 +47,30 @@ nothing is written; a value is never truncated.
 | `--allowed-rpath-prefixes a:b` | with `--shrink-rpath`, also drops absolute entries under none of these prefixes |
 | `--remove-needed` | removes the entries; no match is not an error |
 | `--version`, `--output FILE`, `--dry-run` | yes (`--dry-run` is ours) |
+| `--interpreter` | alias of `--set-interpreter`, as in patchelf; an empty value (or an empty `@FILE`) is a no-op, as in patchelf |
+| `--debug`, `PATCHELF_DEBUG` | accepted, no effect (elfpatch prints nothing extra) |
+| `--no-sort`, `--no-clobber-old-sections` | accepted for an edit in place, where patchelf ignores them too; **refused** (exit 1, nothing written) when the edit grows the file, because patchelf's unsorted layout is not implemented |
+
+Command-line behaviours taken from patchelf 0.19.3, checked against it by the
+`TestDifferentialCLI` lane:
+
+* **`@FILE`.** `--set-interpreter`, `--interpreter`, `--set-soname`,
+  `--set-rpath`, `--add-rpath`, `--add-needed`, `--remove-needed` and `--output`
+  read their value from the file when it starts with `@`: the file's bytes, a
+  trailing newline included. `--replace-needed`, `--allowed-rpath-prefixes`,
+  `--page-size` and the FILE arguments are taken literally. Where patchelf reads
+  anything, elfpatch bounds it: a missing or unreadable file, a directory or
+  other non-regular file, a file over 4 MiB or one holding a NUL byte is an
+  error, exit 1, nothing written.
+* **`--output` always writes.** With nothing to change (`--set-rpath` to the
+  current value, `--remove-needed` of a library not needed, `--print-*`, or
+  `--output` alone) the input is still copied to the output, atomically, keeping
+  its mode and verified like any other write. `--dry-run` writes nothing.
+* **No `.dynamic`.** `--print-rpath`, `--print-needed` and `--print-soname`
+  (on a shared object) of a file with no dynamic section fail with exit 1 and
+  "no .dynamic: the input file is most likely statically linked", as patchelf
+  does. elfpatch tests for `PT_DYNAMIC`, patchelf for the `.dynamic` section;
+  the two differ only on a file that has one without the other.
 
 With several operations on one command line elfpatch applies them in patchelf's
 order: soname, interpreter, one rpath operation (shrink, else remove, else set,

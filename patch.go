@@ -316,6 +316,12 @@ func patch(path string, opts Options, fn func(*File) ([]Change, error)) ([]Chang
 		return nil, err
 	}
 	if len(cs) == 0 {
+		// patchelf --output always writes (alwaysWrite, patchelf.cc 3042-3045):
+		// an edit that changes nothing still leaves a copy of the input at the
+		// destination, which the next step of a build reads.
+		if opts.Output != "" && !opts.DryRun {
+			return nil, writeVerified(opts.Output, src, size, st.Mode(), orig, f, opts.Sync)
+		}
 		return nil, nil
 	}
 	if f.grown {
@@ -337,6 +343,10 @@ func patch(path string, opts Options, fn func(*File) ([]Change, error)) ([]Chang
 	}
 	return cs, writeVerified(dest, src, size, st.Mode(), orig, f, opts.Sync)
 }
+
+// Grown reports whether the edits made so far need the file to grow (a new or
+// extended PT_LOAD), as opposed to being written in place.
+func (f *File) Grown() bool { return f.grown }
 
 // writeGrown writes a grown image: the whole new content into a temp file in
 // the destination's directory, then the same checks as writeVerified on the

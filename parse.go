@@ -407,6 +407,12 @@ func (f *File) Interpreter() (s string, ok bool, err error) {
 	return "", true, corrupt("PT_INTERP is not NUL-terminated")
 }
 
+// HasDynamic reports whether the file has a PT_DYNAMIC segment. patchelf's
+// --print-rpath, --print-needed and (on a shared object) --print-soname fail
+// without one ("most likely statically linked"); a caller that wants the same
+// exit status asks here, because Needed and SearchPath answer "none" instead.
+func (f *File) HasDynamic() bool { return f.dynProg != nil }
+
 // Needed returns the DT_NEEDED names in order.
 func (f *File) Needed() ([]string, error) {
 	var out []string
