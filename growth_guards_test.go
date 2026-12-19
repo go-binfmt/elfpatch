@@ -173,7 +173,7 @@ func TestLayoutPrimitives(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("cstr", func(t *testing.T) {
+	t.Run("cstrAt", func(t *testing.T) {
 		l := &layout{data: []byte("\x00abc\x00xy")}
 		cases := []struct {
 			name string
@@ -190,7 +190,12 @@ func TestLayoutPrimitives(t *testing.T) {
 			{"outside the file", shdr{typ: 3, off: 4, size: 50}, 1, "", false},
 		}
 		for _, c := range cases {
-			if s, ok := l.cstr(c.sec, c.o); s != c.want || ok != c.ok {
+			at, n, ok := l.cstrAt(c.sec, c.o)
+			s := ""
+			if ok {
+				s = string(l.data[at : at+n])
+			}
+			if s != c.want || ok != c.ok {
 				t.Fatalf("%s: %q %v", c.name, s, ok)
 			}
 		}

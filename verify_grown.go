@@ -125,14 +125,38 @@ func (l *layout) cstrAt(sec shdr, o uint64) (at, n uint64, ok bool) {
 	return sec.off + o, uint64(i), true
 }
 
-// cstr is cstrAt with one copy of the string; the missing-NUL refusal lives in
-// cstrAt.
-func (l *layout) cstr(sec shdr, o uint64) (string, bool) {
-	at, n, ok := l.cstrAt(sec, o)
-	if !ok {
-		return "", false
+// refCost is what one reference, or one version record, costs the budget before
+// the bytes of its string: about the size of a strRef, so that the memory the
+// references hold is bounded by the budget too.
+const refCost = 16
+
+// refBudgetFactor is how many units of work a document may cost per byte of the
+// file. A real file costs under a fifteenth of that (see TestRealELFBudgetRatio:
+// 0.524 per byte at the highest over 6593 files).
+const refBudgetFactor = 8
+
+// refBudget bounds the work the string check does on one document: every
+// reference it collects and every byte of string it reads for them. Tables may
+// overlap, and nothing in the format stops k references from naming one string
+// of n bytes: k*n bytes read, and k references held, from a file of k+n bytes.
+// A document whose references are disjoint costs about its own size, because
+// each reference needs its table entry and a string to name, so the budget is
+// refBudgetFactor times the file: time and memory are linear in the file, and a
+// hostile one is refused after that much work, not after all of it.
+type refBudget struct{ left, max uint64 }
+
+func newRefBudget(size int) *refBudget {
+	n := uint64(size) * refBudgetFactor
+	return &refBudget{left: n, max: n}
+}
+
+// charge spends n units and refuses the spending that overruns the budget.
+func (b *refBudget) charge(n uint64) error {
+	if n > b.left {
+		return corrupt("string reference budget of %d exhausted: references and the string bytes they read exceed %d times the file, tables overlap", b.max, refBudgetFactor)
 	}
-	return string(l.data[at : at+n]), true
+	b.left -= n
+	return nil
 }
 
 const (
@@ -367,8 +391,9 @@ type strRef struct {
 
 // strRefs is what collectStrings reads from one layout.
 type strRefs struct {
-	l    *layout
-	refs []strRef
+	l     *layout
+	refs  []strRef
+	spent uint64 // budget units the collection cost
 }
 
 func (s *strRefs) text(r strRef) []byte { return s.l.data[r.at : r.at+r.len] }
@@ -401,14 +426,20 @@ func (a *strRefs) same(i int, b *strRefs, j int, renamed map[string]string) bool
 // strings reads every string a section other than .dynamic refers to.
 func collectStrings(l *layout) *strRefs {
 	out := &strRefs{l: l}
-	// One budget per document, shared by every section: sections may overlap.
-	needBudget := newAuxBudget("Vernaux", len(l.data))
-	defBudget := newAuxBudget("Verdaux", len(l.data))
+	// One budget per document, shared by every section and every kind of
+	// reference: sections may overlap.
+	budget := newRefBudget(len(l.data))
+	charge := func(n uint64) {
+		if err := budget.charge(n); err != nil {
+			l.vfail("%v", err)
+		}
+	}
 	add := func(sec int, kind uint8, tab shdr, o uint64, what string) {
 		at, n, ok := l.cstrAt(tab, o)
 		if !ok {
 			l.vfail("%s: string offset %d outside its table", what, o)
 		}
+		charge(refCost + n + 1)
 		out.refs = append(out.refs, strRef{sec: int32(sec), kind: kind, at: at, len: n})
 	}
 	for i := 1; i < len(l.sh); i++ {
@@ -435,15 +466,13 @@ func collectStrings(l *layout) *strRefs {
 				if !inRange(off, 16, uint64(len(b))) {
 					l.vfail("Verneed outside its section")
 				}
+				charge(refCost)
 				add(i, refNeedFile, tab, uint64(l.order.Uint32(b[off+4:])), "vn_file")
 				cnt := uint64(l.order.Uint16(b[off+2:]))
 				ao := off + uint64(l.order.Uint32(b[off+8:]))
 				for j := uint64(0); j < cnt; j++ {
 					if !inRange(ao, 16, uint64(len(b))) {
 						l.vfail("Vernaux outside its section")
-					}
-					if err := needBudget.visit(); err != nil {
-						l.vfail("%v", err)
 					}
 					add(i, refNeedAux, tab, uint64(l.order.Uint32(b[ao+8:])), "vna_name")
 					an := uint64(l.order.Uint32(b[ao+12:]))
@@ -466,14 +495,12 @@ func collectStrings(l *layout) *strRefs {
 				if !inRange(off, 20, uint64(len(b))) {
 					l.vfail("Verdef outside its section")
 				}
+				charge(refCost)
 				cnt := uint64(l.order.Uint16(b[off+6:]))
 				ao := off + uint64(l.order.Uint32(b[off+12:]))
 				for j := uint64(0); j < cnt; j++ {
 					if !inRange(ao, 8, uint64(len(b))) {
 						l.vfail("Verdaux outside its section")
-					}
-					if err := defBudget.visit(); err != nil {
-						l.vfail("%v", err)
 					}
 					add(i, refDef, tab, uint64(l.order.Uint32(b[ao:])), "vda_name")
 					an := uint64(l.order.Uint32(b[ao+4:]))
@@ -506,6 +533,7 @@ func collectStrings(l *layout) *strRefs {
 	slices.SortStableFunc(out.refs, func(x, y strRef) int {
 		return bytes.Compare(l.secNameBytes(int(x.sec)), l.secNameBytes(int(y.sec)))
 	})
+	out.spent = budget.max - budget.left
 	return out
 }
 

@@ -17,23 +17,31 @@ func allocated(fn func()) uint64 {
 
 // The verifier must cost memory in proportion to the file, not to the product of
 // its references and the length of the strings they name. A table may send every
-// one of its len(data) visits to one multi-KiB string; copying the string for
-// each visit allocated 274 MB from a 16 KiB image, where the references need 24
-// bytes each.
+// one of its visits to one long string; copying the string for each visit
+// allocated 274 MB from a 16 KiB image, where the references need 24 bytes
+// each. The document is the largest the budget lets through: as many visits as
+// fit, each costing refCost plus the string and its NUL, the records costing
+// refCost (and a vn_file reference for Verneed).
 func TestVerifierMemoryIsLinear(t *testing.T) {
+	const k, m = 10, 100
 	for _, def := range []bool{false, true} {
-		for _, pre := range []int{2048, 4096} {
-			l := budgetLayoutStr(def, 100, 100, 0, 1, pre)
+		for _, pre := range []int{64, 128} {
+			n := uint64(len(budgetLayoutStr(def, k, m, 0, 1, pre).data))
+			perRecord := uint64(refCost)
+			if !def {
+				perRecord += refCost + uint64(pre)
+			}
+			count := int((refBudgetFactor*n - k*perRecord) / (refCost + uint64(pre)))
+			l := budgetLayoutStr(def, k, m, count, 1, pre)
 			total := len(l.data)
-			l = budgetLayoutStr(def, 100, 100, total, 1, pre)
 			var got *strRefs
 			bytes := allocated(func() {
 				if err := l.run(func() { got = collectStrings(l) }); err != nil {
 					t.Fatal(err)
 				}
 			})
-			if len(got.refs) < total {
-				t.Fatalf("def=%v pre=%d: %d references, want at least %d", def, pre, len(got.refs), total)
+			if len(got.refs) < count {
+				t.Fatalf("def=%v pre=%d: %d references, want at least %d", def, pre, len(got.refs), count)
 			}
 			t.Logf("def=%v image=%d string=%d: %d bytes allocated", def, total, pre, bytes)
 			// the references (24 bytes each) and the copies append makes while
