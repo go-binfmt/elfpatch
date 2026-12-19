@@ -120,13 +120,18 @@ func TestDifferentialBothTags(t *testing.T) {
 			tag = "force-rpath"
 		}
 		with := func(a ...string) []string { return append(slices.Clone(force), a...) }
+		// Under --force-rpath the DT_RUNPATH becomes a second DT_RPATH (as in
+		// patchelf) behind the fixture's own "/x", which the loader reads first
+		// and which provides nothing: the "short" fixture then cannot run. The
+		// equality with patchelf, above, is what the test asserts there.
+		shortRuns := force == nil
 		cases = append(cases,
-			bcase{tag + "/set-rpath short value", "short", with("--set-rpath", "$ORIGIN/lib"), true},
-			bcase{tag + "/set-rpath long value", "short", with("--set-rpath", longRpath), true},
+			bcase{tag + "/set-rpath short value", "short", with("--set-rpath", "$ORIGIN/lib"), shortRuns},
+			bcase{tag + "/set-rpath long value", "short", with("--set-rpath", longRpath), shortRuns},
 			bcase{tag + "/set-rpath same value", "short", with("--set-rpath", "/x"), false},
 			bcase{tag + "/set-rpath empty", "short", with("--set-rpath", ""), false},
 			bcase{tag + "/set-rpath shorter than the old", "origin", with("--set-rpath", "$ORIGIN/l"), false},
-			bcase{tag + "/add-rpath", "short", with("--add-rpath", "$ORIGIN/lib"), true},
+			bcase{tag + "/add-rpath", "short", with("--add-rpath", "$ORIGIN/lib"), shortRuns},
 			bcase{tag + "/add-rpath long", "origin", with("--add-rpath", strings.Repeat("/nonexistent/long", 20)), true},
 			bcase{tag + "/shrink-rpath empties", "short", with("--shrink-rpath"), false},
 			bcase{tag + "/shrink-rpath keeps $ORIGIN", "origin", with("--shrink-rpath"), true},
