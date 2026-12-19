@@ -264,8 +264,11 @@ func TestShrinkUnreadableSearchPath(t *testing.T) {
 	if err == nil || err.Error() != want.Error() || seen != 0 {
 		t.Fatalf("err %v, want %v; writes %d", err, want, seen)
 	}
-	if n := testing.AllocsPerRun(20, func() { _, _ = f.ShrinkRpath(nil) }); n > 5 {
-		t.Fatalf("%v allocations: the refusal should come before Needed is read", n)
+	// Counted against SearchPath alone, since the count moves with the build
+	// flags (race, coverage): the refusal costs no more than reading the path.
+	base := testing.AllocsPerRun(20, func() { _, _, _ = f.SearchPath() })
+	if n := testing.AllocsPerRun(20, func() { _, _ = f.ShrinkRpath(nil) }); n > base {
+		t.Fatalf("%v allocations against %v for SearchPath: the refusal should come before Needed is read", n, base)
 	}
 }
 
