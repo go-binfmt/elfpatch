@@ -419,6 +419,13 @@ func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os
 		return err
 	}
 	err = check(out)
+	// An existing target that is not a regular file (a FIFO, a character device
+	// such as /dev/null) is written through, as patchelf's open(O_TRUNC) does,
+	// and never replaced by a rename, which would swap the node for a file.
+	through := err == nil && nonRegular(dest)
+	if through {
+		err = writeThrough(dest, out)
+	}
 	unmap()
 	if err != nil {
 		return err
@@ -426,7 +433,33 @@ func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os
 	if err := tmp.Close(); err != nil {
 		return err
 	}
+	if through {
+		return os.Remove(name)
+	}
 	return os.Rename(name, dest)
+}
+
+// nonRegular reports whether dest exists and is neither a regular file nor a
+// directory (a directory is left to the rename, which refuses it).
+func nonRegular(dest string) bool {
+	st, err := os.Stat(dest)
+	return err == nil && !st.Mode().IsRegular() && !st.IsDir()
+}
+
+// writeThrough writes the verified image into an existing non-regular target.
+func writeThrough(dest string, out []byte) error {
+	fh, err := os.OpenFile(dest, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	n, err := fh.Write(out)
+	if cerr := fh.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil || n != len(out) {
+		return fmt.Errorf("elfpatch: writing %s: %d of %d bytes: %v", dest, n, len(out), err)
+	}
+	return nil
 }
 
 // Path-level conveniences.

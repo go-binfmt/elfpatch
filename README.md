@@ -71,6 +71,8 @@ Command-line behaviours taken from patchelf 0.19.3, checked against it by the
   its mode and verified like any other write. `--dry-run` writes nothing. A
   symlink at the output path is written through, as patchelf does: the link
   stays and the file it points to is replaced (a dangling link is replaced).
+  An existing FIFO or device node (such as `/dev/null`) at the output path is
+  written through, as patchelf does, and is never replaced by a regular file.
   An empty `--output ""` writes nothing and exits 0, the FILE still being parsed.
 * **No `.dynamic`.** `--print-rpath`, `--print-needed` and `--print-soname`
   (on a shared object) of a file with no dynamic section fail with exit 1 and
