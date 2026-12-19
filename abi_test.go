@@ -3,8 +3,10 @@ package elfpatch
 import (
 	"bytes"
 	"debug/elf"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/go-binfmt/elfpatch/internal/elfgen"
@@ -208,5 +210,102 @@ func TestNoDefaultLibAndDebugTag(t *testing.T) {
 		if len(cs) != 0 {
 			t.Errorf("already has one: %v", cs)
 		}
+	})
+}
+
+// The verifier of a grown file knows what DT_FLAGS_1 and DT_DEBUG edits mean.
+func TestVerifyGrownFlagsAndDebug(t *testing.T) {
+	spec := elfgen.LSpec{Interp: "/lib/ld.so.1", Needed: []string{"libc.so.6"}, Soname: "libx.so", Rpath: "/a", FlagsOne: 1}
+	orig := elfgen.BuildLayout(spec)
+	grow := func(t *testing.T) *File {
+		t.Helper()
+		f := mustParse(t, slices.Clone(orig))
+		if _, err := f.SetRpath(long(300), false); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	flags1 := func(f *File) dynEnt {
+		for _, e := range f.dyn {
+			if e.tag == dtFlags1 {
+				return e
+			}
+		}
+		t.Fatal("no DT_FLAGS_1")
+		return dynEnt{}
+	}
+	t.Run("DT_FLAGS_1 or-ed with DF_1_NODEFLIB", func(t *testing.T) {
+		f := grow(t)
+		f.setDynVal(flags1(f), 0x801)
+		f.touched |= tFlags1
+		if err := verifyGrown(orig, f.data, f); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("DT_FLAGS_1 with another value", func(t *testing.T) {
+		f := grow(t)
+		f.setDynVal(flags1(f), 0x800)
+		f.touched |= tFlags1
+		wantMsg(t, verifyGrown(orig, f.data, f), ErrVerify, "want one with 0x801")
+	})
+	t.Run("a touched DT_DEBUG that is not there", func(t *testing.T) {
+		f := grow(t)
+		f.touched |= tDebug
+		wantMsg(t, verifyGrown(orig, f.data, f), ErrVerify, "appears 0 times")
+	})
+}
+
+func TestAbiGrowthGuards(t *testing.T) {
+	base := elfgen.LSpec{Interp: "/lib/ld.so.1", Needed: []string{"libm.so.6"}, Soname: "libx.so.1"}
+	t.Run("no dynamic segment", func(t *testing.T) {
+		b := elfgen.BuildLayout(base)
+		binary.LittleEndian.PutUint16(b[56:], 0) // no program headers
+		f := mustParse(t, b)
+		if _, err := f.NoDefaultLib(); !errors.Is(err, ErrNoDynamic) {
+			t.Fatal(err)
+		}
+		if _, err := f.AddDebugTag(); !errors.Is(err, ErrNoDynamic) {
+			t.Fatal(err)
+		}
+	})
+	t.Run("no section headers: the file cannot be grown", func(t *testing.T) {
+		b := elfgen.BuildLayout(base)
+		binary.LittleEndian.PutUint16(b[60:], 0) // e_shnum
+		binary.LittleEndian.PutUint64(b[40:], 0) // e_shoff
+		for name, op := range map[string]func(*File) ([]Change, error){
+			"no-default-lib": (*File).NoDefaultLib,
+			"add-debug-tag":  (*File).AddDebugTag,
+		} {
+			f, err := Parse(slices.Clone(b))
+			if err != nil {
+				t.Fatalf("the image does not parse: %v", err)
+			}
+			if _, err := op(f); err == nil {
+				t.Errorf("%s: a file that cannot be grown was edited", name)
+			}
+			if f.grown {
+				t.Errorf("%s: a refusal grew the file", name)
+			}
+		}
+	})
+	t.Run("a spare PT_NULL becomes a PT_GNU_STACK with an alignment of 1", func(t *testing.T) {
+		eachClassOrder(t, func(t *testing.T, class int, be bool) {
+			s := abiSpec(class, be)
+			s.SparePhdr = true
+			out, _ := gpatch(t, elfgen.BuildLayout(s), Options{}, func(f *File) ([]Change, error) { return f.SetExecStack(true) })
+			ef, err := elf.NewFile(bytes.NewReader(out))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range ef.Progs {
+				if uint32(p.Type) == ptGnuStack {
+					if p.Align != 1 || p.Flags != elf.PF_R|elf.PF_W|elf.PF_X {
+						t.Errorf("PT_GNU_STACK align %d flags %v", p.Align, p.Flags)
+					}
+					return
+				}
+			}
+			t.Error("no PT_GNU_STACK")
+		})
 	})
 }
