@@ -42,12 +42,15 @@ func refPatchelf(t *testing.T) string {
 		t.Skipf("the CLI differential lane needs "+format, a...)
 		return ""
 	}
-	p := os.Getenv("ELFPATCH_PATCHELF")
-	if p == "" {
-		var err error
-		if p, err = exec.LookPath("patchelf"); err != nil {
-			return give("patchelf on PATH or ELFPATCH_PATCHELF")
-		}
+	// A binary named by ELFPATCH_PATCHELF is trusted to be 0.19.3: the CI job
+	// builds it from the tag with cmake, and that build prints "patchelf" with
+	// no version. One found on PATH must say which release it is.
+	if p := os.Getenv("ELFPATCH_PATCHELF"); p != "" {
+		return p
+	}
+	p, err := exec.LookPath("patchelf")
+	if err != nil {
+		return give("patchelf on PATH or ELFPATCH_PATCHELF")
 	}
 	out, err := exec.Command(p, "--version").Output()
 	if err != nil {
