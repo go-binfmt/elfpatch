@@ -72,7 +72,13 @@ Command-line behaviours taken from patchelf 0.19.3, checked against it by the
   symlink at the output path is written through, as patchelf does: the link
   stays and the file it points to is replaced (a dangling link is replaced).
   An existing FIFO or device node (such as `/dev/null`) at the output path is
-  written through, as patchelf does, and is never replaced by a regular file.
+  written through, as patchelf does, and is never replaced by a regular file;
+  nothing is created beside it (the image is verified in a temp file of the
+  temp directory), so it works where the node's directory, such as `/dev`, is
+  not writable. `/dev/stdout` is such a node when the descriptor is a pipe or a
+  terminal. When it is a regular file the link is followed to that file's path,
+  which is replaced like any regular output: the path holds the image and the
+  caller's open descriptor keeps the old inode (patchelf writes into that inode).
   An empty `--output ""` writes nothing and exits 0, the FILE still being parsed.
 * **No `.dynamic`.** `--print-rpath`, `--print-needed` and `--print-soname`
   (on a shared object) of a file with no dynamic section fail with exit 1 and

@@ -2,6 +2,7 @@ package elfpatch
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -392,7 +393,15 @@ func writeVerified(dest string, src *os.File, size int, mode os.FileMode, orig [
 // not as intended), and only then renamed over dest. On any failure nothing is
 // left behind.
 func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os.File) error, check func(out []byte) error) (err error) {
-	tmp, err := os.CreateTemp(filepath.Dir(dest), ".elfpatch-*")
+	// A target that is not a regular file is written through and never replaced,
+	// so its directory (/dev, a read-only directory) is not touched: the image
+	// is built and verified in a temp file of the temp directory instead.
+	dir := filepath.Dir(dest)
+	through := nonRegular(dest)
+	if through {
+		dir = os.TempDir()
+	}
+	tmp, err := os.CreateTemp(dir, ".elfpatch-*")
 	if err != nil {
 		return err
 	}
@@ -422,8 +431,7 @@ func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os
 	// An existing target that is not a regular file (a FIFO, a character device
 	// such as /dev/null) is written through, as patchelf's open(O_TRUNC) does,
 	// and never replaced by a rename, which would swap the node for a file.
-	through := err == nil && nonRegular(dest)
-	if through {
+	if through && err == nil {
 		err = writeThrough(dest, out)
 	}
 	unmap()
@@ -452,10 +460,19 @@ func writeThrough(dest string, out []byte) error {
 	if err != nil {
 		return err
 	}
+	// The node may have been replaced by a regular file between the stat and
+	// the open: refuse to truncate-write a file the rename was meant to replace.
+	if st, err := fh.Stat(); err != nil || st.Mode().IsRegular() {
+		fh.Close()
+		if err == nil {
+			err = errors.New("is now a regular file")
+		}
+		return fmt.Errorf("elfpatch: %s: %w", dest, err)
+	}
 	// Write returns a non-nil error whenever it writes fewer bytes than asked.
 	if n, err := fh.Write(out); err != nil {
 		fh.Close()
-		return fmt.Errorf("elfpatch: writing %s: %d of %d bytes: %v", dest, n, len(out), err)
+		return fmt.Errorf("elfpatch: writing %s: %d of %d bytes: %w", dest, n, len(out), err)
 	}
 	return closeOutput(fh)
 }

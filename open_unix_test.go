@@ -129,6 +129,16 @@ func TestOutputToAFifoFailures(t *testing.T) {
 		}
 		intact(t, fifo, dir)
 	})
+	t.Run("node becomes a regular file", func(t *testing.T) {
+		src, fifo, dir := setup(t)
+		real := openOutput
+		t.Cleanup(func() { openOutput = real })
+		openOutput = func(string) (*os.File, error) { return os.OpenFile(src, os.O_RDONLY, 0) }
+		if _, err := Patch(src, Options{Output: fifo}, edit); err == nil {
+			t.Fatal("a regular file was written through")
+		}
+		intact(t, fifo, dir)
+	})
 	t.Run("reader leaves", func(t *testing.T) {
 		src, fifo, dir := setup(t)
 		go func() {
@@ -143,8 +153,8 @@ func TestOutputToAFifoFailures(t *testing.T) {
 		go func() { _, err := Patch(src, Options{Output: fifo}, edit); done <- err }()
 		select {
 		case err := <-done:
-			if err == nil {
-				t.Fatal("a broken pipe was reported as success")
+			if !errors.Is(err, syscall.EPIPE) {
+				t.Fatal("a broken pipe was not reported as one:", err)
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatal("hangs")
