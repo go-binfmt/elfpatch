@@ -448,7 +448,7 @@ func nonRegular(dest string) bool {
 
 // writeThrough writes the verified image into an existing non-regular target.
 func writeThrough(dest string, out []byte) error {
-	fh, err := os.OpenFile(dest, os.O_WRONLY, 0)
+	fh, err := openOutput(dest)
 	if err != nil {
 		return err
 	}
@@ -459,6 +459,10 @@ func writeThrough(dest string, out []byte) error {
 	}
 	return closeOutput(fh)
 }
+
+// openOutput opens the target of a write-through; a variable so a test can make
+// the open fail, which a permission mode does not when the suite runs as root.
+var openOutput = func(dest string) (*os.File, error) { return os.OpenFile(dest, os.O_WRONLY, 0) }
 
 // closeOutput closes the target of a write-through; a variable so a test can
 // make the close fail, which no FIFO does.

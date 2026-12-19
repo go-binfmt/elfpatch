@@ -120,15 +120,12 @@ func TestOutputToAFifoFailures(t *testing.T) {
 	edit := func(f *File) ([]Change, error) { return f.SetRpath(long(200000), false) }
 
 	t.Run("open refused", func(t *testing.T) {
-		if os.Geteuid() == 0 {
-			t.Skip("root opens anything")
-		}
 		src, fifo, dir := setup(t)
-		if err := os.Chmod(fifo, 0); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := Patch(src, Options{Output: fifo}, edit); err == nil {
-			t.Fatal("an unwritable output succeeded")
+		real := openOutput
+		t.Cleanup(func() { openOutput = real })
+		openOutput = func(string) (*os.File, error) { return nil, syscall.EACCES }
+		if _, err := Patch(src, Options{Output: fifo}, edit); !errors.Is(err, syscall.EACCES) {
+			t.Fatal("an unwritable output:", err)
 		}
 		intact(t, fifo, dir)
 	})
