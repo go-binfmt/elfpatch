@@ -688,7 +688,8 @@ func checkSegments(a, b *layout, f *File) {
 				delete(ka, ptNull)
 			}
 			ka[ptGnuStack] = []phdr{{typ: ptGnuStack, flags: f.stackFlags, align: 1}}
-			// every field is compared below: a stale offset or address fails there
+			// below, flags, alignment, p_vaddr, p_memsz and p_filesz are compared
+			// (p_offset and p_paddr are not): a stale address or size fails there
 		} else if xs := ka[ptGnuStack]; len(xs) > 0 {
 			xs = slices.Clone(xs)
 			xs[0].flags = f.stackFlags

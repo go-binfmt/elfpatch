@@ -415,8 +415,12 @@ func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os
 	if err := fill(tmp); err != nil {
 		return err
 	}
-	if err := tmp.Chmod(mode & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)); err != nil {
-		return err
+	// A write-through keeps the private mode of the temp file: it is removed at
+	// the end, and the target's own mode is never changed.
+	if !through {
+		if err := tmp.Chmod(mode & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)); err != nil {
+			return err
+		}
 	}
 	if sync {
 		if err := tmp.Sync(); err != nil {

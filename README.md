@@ -75,10 +75,7 @@ Command-line behaviours taken from patchelf 0.19.3, checked against it by the
   `--output` alone) the input is still copied to the output, atomically, keeping
   its mode and verified like any other write. `--dry-run` writes nothing. A
   symlink at the output path is written through, as patchelf does: the link
-  stays and the file it points to is replaced. **A dangling link differs from
-  patchelf**: patchelf creates the link's target and keeps the link, elfpatch
-  replaces the link by a regular file. When the target cannot be created
-  (missing directory, link loop) patchelf exits 1 and elfpatch exits 0.
+  stays and the file it points to is replaced (a dangling link is replaced).
   An existing FIFO or device node (such as `/dev/null`) at the output path is
   written through, as patchelf does, and is never replaced by a regular file;
   nothing is created beside it (the image is verified in a temp file of the
