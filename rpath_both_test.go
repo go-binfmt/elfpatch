@@ -247,6 +247,28 @@ func TestShrinkWithoutTags(t *testing.T) {
 	}
 }
 
+// A search path that cannot be read stops the shrink with SearchPath's own
+// error, before anything else is read, and writes nothing.
+func TestShrinkUnreadableSearchPath(t *testing.T) {
+	f := mustParse(t, bothImage(t, 64, false, true, false))
+	run, _ := f.firstDyn(dtRunpath)
+	f.dyn[run].val = 1 << 40
+	_, _, want := f.SearchPath()
+	if want == nil {
+		t.Fatal("the damaged search path reads fine")
+	}
+	var seen int
+	t.Cleanup(func() { afterRpathWrite = nil })
+	afterRpathWrite = func(*File, int) { seen++ }
+	_, err := f.ShrinkRpath(nil)
+	if err == nil || err.Error() != want.Error() || seen != 0 {
+		t.Fatalf("err %v, want %v; writes %d", err, want, seen)
+	}
+	if n := testing.AllocsPerRun(20, func() { _, _ = f.ShrinkRpath(nil) }); n > 5 {
+		t.Fatalf("%v allocations: the refusal should come before Needed is read", n)
+	}
+}
+
 // The read-back checks of SetRpath refuse a damaged result: the edited entry
 // pointing at another string, and the search path read by tag no longer being
 // the value.
