@@ -157,16 +157,25 @@ func (f *File) growInterpreter(value string) error {
 }
 
 // setStringTag points the dynamic entry i at a new string appended to .dynstr,
-// wiping the old one when nothing else refers to it.
-func (f *File) setStringTag(i int, value string, wipe bool, oldLen int) error {
+// wiping the old one when nothing else refers to it. oldVal and oldLen name the
+// old string (the entry's own, or the one patchelf read when several entries
+// are updated together); every entry in extra is pointed at the new string too,
+// as patchelf points DT_RUNPATH and DT_RPATH at one string (patchelf.cc:1945-1949).
+func (f *File) setStringTag(i int, value string, wipe bool, oldLen int, extra ...int) error {
 	e := f.dyn[i]
 	oldVal := e.val
 	if wipe {
 		f.zeroStr(oldVal, oldLen)
 	}
+	offs := []uint64{f.dyn[i].off}
+	for _, j := range extra {
+		offs = append(offs, f.dyn[j].off)
+	}
 	return f.relayout([]string{".dynstr"}, func(l *layout) {
-		offs := l.appendStrings(".dynstr", []string{value})
-		f.putDynVal(l, e.off, offs[0])
+		s := l.appendStrings(".dynstr", []string{value})
+		for _, o := range offs {
+			f.putDynVal(l, o, s[0])
+		}
 	})
 }
 
