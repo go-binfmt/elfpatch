@@ -320,7 +320,9 @@ func patch(path string, opts Options, fn func(*File) ([]Change, error)) ([]Chang
 		// an edit that changes nothing still leaves a copy of the input at the
 		// destination, which the next step of a build reads.
 		if opts.Output != "" && !opts.DryRun {
-			return nil, writeVerified(opts.Output, src, size, st.Mode(), orig, f, opts.Sync)
+			if err := writeVerified(opts.Output, src, size, st.Mode(), orig, f, opts.Sync); err != nil {
+				return nil, err
+			}
 		}
 		return nil, nil
 	}
