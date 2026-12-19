@@ -645,7 +645,7 @@ func (f *File) ReplaceNeeded(old, new string) ([]Change, error) {
 		}
 		idx := neededAt[e.val]
 		done[e.val] = true
-		shared :=f.sharedNeeded(ix, e.val, uint64(len(s)), len(idx))
+		shared := f.sharedNeeded(ix, e.val, uint64(len(s)), len(idx))
 		if len(new) <= len(s) && !shared {
 			if ix.err != nil { // an unjudgeable fit is refused, as writeSlot refuses it
 				return nil, ix.err
