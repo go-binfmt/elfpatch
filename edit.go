@@ -423,6 +423,9 @@ func (f *File) SetRpath(value string, force bool) ([]Change, error) {
 		cs = append(cs, Change{"tag", tagName(from), tagName(want)})
 	}
 	f.touched |= tRpath | tRunpath
+	if afterRpathWrite != nil {
+		afterRpathWrite(f, idx)
+	}
 	if s, err := f.strAt(f.dyn[idx].val); err != nil || s != value {
 		return nil, fmt.Errorf("%w: search path reads back %q", ErrVerify, s)
 	}
@@ -438,6 +441,11 @@ func (f *File) SetRpath(value string, force bool) ([]Change, error) {
 	}
 	return cs, nil
 }
+
+// afterRpathWrite is a test seam: it runs on the edited image just before the
+// read-back checks of SetRpath, so a test can damage the result and see them
+// refuse it.
+var afterRpathWrite func(f *File, idx int)
 
 // RemoveRpath deletes the DT_RPATH/DT_RUNPATH entry (patchelf --remove-rpath)
 // by shifting the later dynamic entries down. No entry is not an error.
@@ -587,8 +595,9 @@ func (f *File) ShrinkRpath(allowedPrefixes []string) ([]Change, error) {
 // ShrinkRpathForce is ShrinkRpath under --force-rpath: the result is written as
 // SetRpath(value, force) writes it (patchelf.cc:1888-1898 applies after rpShrink).
 func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change, error) {
-	cur, ok, err := f.SearchPath()
-	if err != nil || !ok {
+	// With no search path cur is "" and SetRpath("") has nothing to do.
+	cur, _, err := f.SearchPath()
+	if err != nil {
 		return nil, err
 	}
 	needed, err := f.Needed()

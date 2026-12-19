@@ -1,6 +1,7 @@
 package elfpatch
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -231,6 +232,48 @@ func TestBothTagsShrink(t *testing.T) {
 			t.Fatalf("rpath %q runpath %q", rp, run)
 		}
 	})
+}
+
+// Shrinking a file with no search path changes nothing and is no error.
+func TestShrinkWithoutTags(t *testing.T) {
+	f := mustParse(t, bothImage(t, 64, false, true, false))
+	if _, err := f.RemoveRpath(); err != nil {
+		t.Fatal(err)
+	}
+	before := string(f.Bytes())
+	cs, err := f.ShrinkRpath(nil)
+	if err != nil || len(cs) != 0 || string(f.Bytes()) != before {
+		t.Fatalf("changes %v err %v", cs, err)
+	}
+}
+
+// The read-back checks of SetRpath refuse a damaged result: the edited entry
+// pointing at another string, and the search path read by tag no longer being
+// the value.
+func TestSetRpathRefusesADamagedResult(t *testing.T) {
+	t.Cleanup(func() { afterRpathWrite = nil })
+	damages := map[string]func(f *File, idx int){
+		"entry reads another string": func(f *File, idx int) {
+			first, _ := f.firstDyn(dtNeeded)
+			f.dyn[idx].val = f.dyn[first].val
+		},
+		"entry loses its tag": func(f *File, idx int) { f.setTag(idx, dtNeeded) },
+	}
+	for name, damage := range damages {
+		for _, force := range []bool{false, true} { // under force with both tags the tag check is skipped
+			t.Run(fmt.Sprintf("%s-force%v", name, force), func(t *testing.T) {
+				afterRpathWrite = damage
+				f := mustParse(t, bothImage(t, 64, false, true, true))
+				_, err := f.SetRpath("/n", force)
+				if name == "entry loses its tag" && force {
+					return
+				}
+				if !errors.Is(err, ErrVerify) {
+					t.Fatalf("want ErrVerify, got %v", err)
+				}
+			})
+		}
+	}
 }
 
 // The value already there: nothing is written, but --force-rpath still converts
