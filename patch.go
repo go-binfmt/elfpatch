@@ -3,6 +3,7 @@ package elfpatch
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -80,6 +81,15 @@ func (f *File) merged() []rng {
 //
 // Anything else is ErrVerify and nothing is written.
 func verify(orig, out []byte, f *File) error {
+	return verifyWith(orig, out, f, func(lo, hi uint64) (bool, error) {
+		return bytes.Equal(orig[lo:hi], out[lo:hi]), nil
+	})
+}
+
+// verifyWith is verify with the comparison of the bytes between the declared
+// ranges handed in: same reports whether the input and the output agree on
+// [lo, hi). Everything else is read from the two images, which are mapped.
+func verifyWith(orig, out []byte, f *File, same sameFunc) error {
 	if len(orig) != len(out) {
 		return fmt.Errorf("%w: length changed", ErrVerify)
 	}
@@ -96,15 +106,25 @@ func verify(orig, out []byte, f *File) error {
 		if r.end > uint64(len(orig)) || len(f.data) != len(orig) {
 			return fmt.Errorf("%w: declared range outside file", ErrVerify)
 		}
-		if r.off > pos && !bytes.Equal(orig[pos:r.off], out[pos:r.off]) {
-			return fmt.Errorf("%w: bytes changed outside the targeted field near offset %d", ErrVerify, pos)
+		if r.off > pos {
+			ok, err := same(pos, r.off)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("%w: bytes changed outside the targeted field near offset %d", ErrVerify, pos)
+			}
 		}
 		if !bytes.Equal(out[r.off:r.end], f.data[r.off:r.end]) {
 			return fmt.Errorf("%w: written bytes differ from the intended edit at offset %d", ErrVerify, r.off)
 		}
 		pos = r.end
 	}
-	if !bytes.Equal(orig[pos:], out[pos:]) {
+	ok, err := same(pos, uint64(len(orig)))
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return fmt.Errorf("%w: bytes changed outside the targeted field after offset %d", ErrVerify, pos)
 	}
 	if err := compareSnaps(o, g, f.touched); err != nil {
@@ -369,7 +389,23 @@ func writeGrown(dest string, mode os.FileMode, orig []byte, f *File, sync bool) 
 		}
 		return nil
 	}
-	return writeTemp(dest, mode, sync, len(f.data), fill, func(out []byte) error { return verifyGrown(orig, out, f) })
+	return writeTemp(dest, mode, sync, len(f.data), fill, grownCheck(orig, f))
+}
+
+// grownCheck judges a temp file holding a grown image: the file as it landed
+// must be the editor's image, byte for byte (read in chunks, not mapped), and
+// that image, which is then the file, must pass verifyGrown.
+func grownCheck(orig []byte, f *File) func(*os.File) error {
+	return func(tmp *os.File) error {
+		ok, err := fileEqualsBytes(tmp, f.data)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: written bytes differ from the editor's image", ErrVerify)
+		}
+		return verifyGrown(orig, f.data, f)
+	}
 }
 
 func writeVerified(dest string, src *os.File, size int, mode os.FileMode, orig []byte, f *File, sync bool) error {
@@ -384,14 +420,29 @@ func writeVerified(dest string, src *os.File, size int, mode os.FileMode, orig [
 		}
 		return nil
 	}
-	return writeTemp(dest, mode, sync, size, fill, func(out []byte) error { return verify(orig, out, f) })
+	return writeTemp(dest, mode, sync, size, fill, inPlaceCheck(src, orig, size, f))
+}
+
+// inPlaceCheck judges a temp file written in place: the output is mapped for
+// its structure (headers and tables, a few pages), and the bytes between the
+// declared ranges are compared with the input in chunks read from the two
+// files, so that every byte of the output outside the edits is read once.
+func inPlaceCheck(src io.ReaderAt, orig []byte, size int, f *File) func(*os.File) error {
+	return func(tmp *os.File) error {
+		out, unmap, err := mapFile(fileSrc(tmp), size, false)
+		if err != nil {
+			return err
+		}
+		defer unmap()
+		return verifyWith(orig, out, f, filesSame(src, tmp, size))
+	}
 }
 
 // writeTemp is the one atomic write: a temp file next to dest is filled, given
-// the original mode, mapped as it landed, judged by check (the file as written,
-// not as intended), and only then renamed over dest. On any failure nothing is
-// left behind.
-func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os.File) error, check func(out []byte) error) (err error) {
+// the original mode, judged by check (the file as written, not as intended:
+// check reads it back), and only then renamed over dest. The file must have
+// exactly size bytes. On any failure nothing is left behind.
+func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os.File) error, check func(tmp *os.File) error) (err error) {
 	tmp, err := os.CreateTemp(filepath.Dir(dest), ".elfpatch-*")
 	if err != nil {
 		return err
@@ -414,13 +465,12 @@ func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os
 			return err
 		}
 	}
-	out, unmap, err := mapFile(fileSrc(tmp), size, false)
-	if err != nil {
+	if st, err := tmp.Stat(); err != nil {
 		return err
+	} else if st.Size() != int64(size) {
+		return fmt.Errorf("%w: %s has %d bytes, not %d", ErrVerify, name, st.Size(), size)
 	}
-	err = check(out)
-	unmap()
-	if err != nil {
+	if err := check(tmp); err != nil {
 		return err
 	}
 	if err := tmp.Close(); err != nil {
