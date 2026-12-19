@@ -434,8 +434,30 @@ func (f *File) Runpath() (string, bool, error) { return f.dynString(dtRunpath) }
 // SearchPath returns what patchelf --print-rpath prints: DT_RUNPATH if
 // present, else DT_RPATH.
 func (f *File) SearchPath() (string, bool, error) {
-	if s, ok, err := f.Runpath(); ok || err != nil {
-		return s, ok, err
+	_, _, src := f.rpathEntries()
+	if src < 0 {
+		return "", false, nil
 	}
-	return f.Rpath()
+	s, err := f.strAt(f.dyn[src].val)
+	return s, true, err
+}
+
+// rpathEntries walks .dynamic as patchelf's modifyRPath does
+// (patchelf.cc:1841-1851): rp is the last DT_RPATH, run the last DT_RUNPATH and
+// src the entry whose string is "the rpath": the last DT_RUNPATH, else the last
+// DT_RPATH. -1 means none.
+func (f *File) rpathEntries() (rp, run, src int) {
+	rp, run, src = -1, -1, -1
+	for i, e := range f.dyn {
+		switch e.tag {
+		case dtRpath:
+			rp = i
+			if run < 0 {
+				src = i
+			}
+		case dtRunpath:
+			run, src = i, i
+		}
+	}
+	return rp, run, src
 }

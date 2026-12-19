@@ -100,7 +100,7 @@ func RootCmd() *cobra.Command {
 	fl.StringArrayVar(&o.addNeeded, "add-needed", nil, "add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)")
 	fl.Uint64Var(&o.pageSize, "page-size", 0, "page size to use when the file grows (default: by machine, as patchelf)")
 	fl.BoolVar(&o.printRpath, "print-rpath", false, "print DT_RUNPATH, else DT_RPATH")
-	fl.BoolVar(&o.force, "force-rpath", false, "with --set-rpath, use DT_RPATH instead of DT_RUNPATH")
+	fl.BoolVar(&o.force, "force-rpath", false, "with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH")
 	fl.BoolVar(&o.removeRpath, "remove-rpath", false, "delete DT_RPATH/DT_RUNPATH")
 	fl.BoolVar(&o.shrink, "shrink-rpath", false, "drop search-path directories that provide no DT_NEEDED library")
 	fl.StringVar(&o.allowedPrefixes, "allowed-rpath-prefixes", "", "with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes")
@@ -247,7 +247,7 @@ func edit(cmd *cobra.Command, o *opts, file string) error {
 		var err error
 		switch {
 		case o.shrink:
-			err = add(f.ShrinkRpath(elfpatch.SplitColon(o.allowedPrefixes)))
+			err = add(f.ShrinkRpathForce(elfpatch.SplitColon(o.allowedPrefixes), o.force))
 		case o.removeRpath:
 			err = add(f.RemoveRpath())
 		case o.setRpathSet:

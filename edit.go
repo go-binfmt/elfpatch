@@ -1,6 +1,7 @@
 package elfpatch
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -71,7 +72,32 @@ func (f *File) SetInterpreter(value string) ([]Change, error) {
 // corrupt that name. Checked: dynamic string tags, .dynsym names (count from
 // DT_HASH or DT_GNU_HASH), version needs and definitions.
 func (f *File) refsInto(start, n uint64, skip map[int]bool) (bool, error) {
-	hit := func(r uint64) bool { return r >= start && r-start < n }
+	// patchelf.cc:1913-1917 counts every reference whose string ends at the same
+	// NUL as this range: also a reference to a longer string that contains it
+	// (a merged "/opt//x" holding "/x"), not only one starting inside it. Such a
+	// string begins at `first`, after the last NUL before start, and the range
+	// must hold no NUL; both are found once, so the cost stays linear however
+	// many references there are.
+	end := start + n
+	first, enclosed := start, false
+	if f.hasStr && start <= f.strLen && end < f.strLen {
+		if refsScanned != nil {
+			refsScanned(int(n))
+		}
+		if bytes.IndexByte(f.data[f.strOff+start:f.strOff+end], 0) < 0 {
+			first = uint64(bytes.LastIndexByte(f.data[f.strOff:f.strOff+start], 0) + 1)
+			enclosed = true
+			if refsScanned != nil {
+				refsScanned(int(start - first + 1))
+			}
+		}
+	}
+	hit := func(r uint64) bool {
+		if r >= start && r-start < n {
+			return true
+		}
+		return enclosed && r < start && r >= first
+	}
 	for i, e := range f.dyn {
 		switch e.tag {
 		case dtNeeded, dtSoname, dtRpath, dtRunpath, 0x7ffffffd, 0x7fffffff:
@@ -84,6 +110,10 @@ func (f *File) refsInto(start, n uint64, skip map[int]bool) (bool, error) {
 	err := f.eachForeignName(func(r uint64) { found = found || hit(r) })
 	return found, err
 }
+
+// refsScanned is a test seam: refsInto reports the bytes of .dynstr it scans,
+// so a test can bound the work without a clock.
+var refsScanned func(n int)
 
 func (f *File) u32(off uint64) (uint32, bool) {
 	if !inRange(off, 4, uint64(len(f.data))) {
@@ -334,11 +364,17 @@ func (f *File) removeDyn(i int) error {
 	return f.loadDynamic()
 }
 
-// SetRpath sets the search path in place. Like patchelf it writes DT_RUNPATH
-// (converting a DT_RPATH tag), or keeps/creates DT_RPATH when force is true.
-// An empty value leaves an empty entry, as patchelf --set-rpath "" does (use
-// RemoveRpath to delete it). With no entry to edit it returns ErrNoRpath
-// (adding one needs growth: phase 2).
+// SetRpath sets the search path like patchelf's modifyRPath (patchelf.cc:1809-1970).
+// It writes DT_RUNPATH (converting a DT_RPATH tag), or DT_RPATH when force is
+// true (converting a DT_RUNPATH tag, 1888-1898). A file carrying both tags has
+// its search path read from DT_RUNPATH (1839-1851); the string is overwritten
+// in place when it fits and nothing else, DT_RPATH included, points at it, and
+// otherwise a new string is appended to .dynstr and BOTH entries are pointed at
+// it (1945-1949). Under force, the DT_RUNPATH entry becomes a DT_RPATH and is
+// the only one updated: the former DT_RPATH entry keeps its old value, as in
+// patchelf. An empty value leaves an empty entry, as patchelf --set-rpath ""
+// does (use RemoveRpath to delete it). With no entry to edit one is added
+// (growth), or ErrNoRpath.
 func (f *File) SetRpath(value string, force bool) ([]Change, error) {
 	if f.dynProg == nil {
 		return nil, ErrNoDynamic
@@ -346,16 +382,12 @@ func (f *File) SetRpath(value string, force bool) ([]Change, error) {
 	if hasNUL(value) {
 		return nil, fmt.Errorf("elfpatch: invalid rpath %q", value)
 	}
-	ri, hasRun := f.firstDyn(dtRunpath)
-	pi, hasRp := f.firstDyn(dtRpath)
-	if hasRun && hasRp {
-		return nil, fmt.Errorf("%w: both DT_RPATH and DT_RUNPATH are present", ErrAmbiguous)
-	}
+	rp, run, idx := f.rpathEntries()
 	want := int64(dtRunpath)
 	if force {
 		want = dtRpath
 	}
-	if !hasRun && !hasRp {
+	if idx < 0 {
 		if value == "" {
 			return nil, nil // patchelf: nothing to set, nothing to empty
 		}
@@ -368,15 +400,32 @@ func (f *File) SetRpath(value string, force bool) ([]Change, error) {
 		}
 		return []Change{{strings.ToLower(strings.TrimPrefix(tagName(want), "DT_")), "", value}}, nil
 	}
-	idx, field := ri, "runpath"
-	if hasRp {
-		idx, field = pi, "rpath"
+	field := "runpath"
+	if f.dyn[idx].tag == dtRpath {
+		field = "rpath"
 	}
 	old, err := f.strAt(f.dyn[idx].val)
 	if err != nil {
 		return nil, err
 	}
-	if old == value && f.dyn[idx].tag == want {
+	// patchelf.cc:1888-1898: the entry whose tag changes is the only one it then
+	// updates; with no conversion, DT_RUNPATH and DT_RPATH are both updated.
+	conv := -1
+	switch {
+	case !force && rp >= 0 && run < 0:
+		conv = rp
+	case force && run >= 0:
+		conv = run
+	}
+	var extra []int // entries pointed at a new string besides idx
+	if conv < 0 {
+		for _, j := range []int{run, rp} {
+			if j >= 0 && j != idx {
+				extra = append(extra, j)
+			}
+		}
+	}
+	if old == value && conv < 0 {
 		return nil, nil
 	}
 	skip := map[int]bool{idx: true}
@@ -389,29 +438,49 @@ func (f *File) SetRpath(value string, force bool) ([]Change, error) {
 			return nil, err
 		}
 	} else if old != value {
-		// Too long, or the string is shared: like patchelf, append the new
-		// value to .dynstr and point the entry at it (the old string is wiped
-		// only when nothing else refers to it).
-		if err := f.setStringTag(idx, value, !shared && serr == nil, len(old)); err != nil {
+		// Too long, or the string is shared (a DT_RPATH and a DT_RUNPATH on one
+		// string are two references): like patchelf, append the new value to
+		// .dynstr and point the entries at it (the old string is wiped only when
+		// nothing else refers to it).
+		if err := f.setStringTag(idx, value, !shared && serr == nil, len(old), extra...); err != nil {
 			return nil, growErr(field, uint64(len(old))+1, uint64(len(value))+1, shared, err)
 		}
 	}
 	var cs []Change
-	if f.dyn[idx].tag != want {
-		from := f.dyn[idx].tag
-		f.setTag(idx, want)
+	if conv >= 0 {
+		from := f.dyn[conv].tag
+		f.setTag(conv, want)
 		cs = append(cs, Change{"tag", tagName(from), tagName(want)})
 	}
 	f.touched |= tRpath | tRunpath
-	got, _, err := f.SearchPath()
-	if err != nil || got != value {
-		return nil, fmt.Errorf("%w: search path reads back %q", ErrVerify, got)
+	if afterRpathWrite != nil {
+		afterRpathWrite(f, idx)
+	}
+	if s, err := f.strAt(f.dyn[idx].val); err != nil || s != value {
+		return nil, fmt.Errorf("%w: search path reads back %q", ErrVerify, s)
+	}
+	// The edited entry carries the wanted tag whatever the other entries are.
+	if f.dyn[idx].tag != want {
+		return nil, fmt.Errorf("%w: the edited entry is %s, not %s", ErrVerify, tagName(f.dyn[idx].tag), tagName(want))
+	}
+	field = strings.ToLower(strings.TrimPrefix(tagName(f.dyn[idx].tag), "DT_"))
+	// Under force with both tags there are two DT_RPATH afterwards, which is
+	// patchelf's own result, so the first one is not necessarily the edited one.
+	if !(force && conv >= 0 && rp >= 0) {
+		if got, _, err := f.SearchPath(); err != nil || got != value {
+			return nil, fmt.Errorf("%w: search path reads back %q", ErrVerify, got)
+		}
 	}
 	if old != value {
 		cs = append(cs, Change{field, old, value})
 	}
 	return cs, nil
 }
+
+// afterRpathWrite is a test seam: it runs on the edited image just before the
+// read-back checks of SetRpath, so a test can damage the result and see them
+// refuse it.
+var afterRpathWrite func(f *File, idx int)
 
 // RemoveRpath deletes the DT_RPATH/DT_RUNPATH entry (patchelf --remove-rpath)
 // by shifting the later dynamic entries down. No entry is not an error.
@@ -555,8 +624,15 @@ func (f *File) ReplaceNeeded(old, new string) ([]Change, error) {
 // kept, it would make the loader search the current directory. Nothing is
 // deduplicated beyond "its libraries were already found".
 func (f *File) ShrinkRpath(allowedPrefixes []string) ([]Change, error) {
-	cur, ok, err := f.SearchPath()
-	if err != nil || !ok || cur == "" {
+	return f.ShrinkRpathForce(allowedPrefixes, false)
+}
+
+// ShrinkRpathForce is ShrinkRpath under --force-rpath: the result is written as
+// SetRpath(value, force) writes it (patchelf.cc:1888-1898 applies after rpShrink).
+func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change, error) {
+	// With no search path cur is "" and SetRpath("") has nothing to do.
+	cur, _, err := f.SearchPath()
+	if err != nil {
 		return nil, err
 	}
 	needed, err := f.Needed()
@@ -589,7 +665,7 @@ func (f *File) ShrinkRpath(allowedPrefixes []string) ([]Change, error) {
 			appendDir(d)
 		}
 	}
-	return f.SetRpath(keep.String(), false)
+	return f.SetRpath(keep.String(), force)
 }
 
 // SplitColon splits a colon-delimited list as patchelf does: empty entries in

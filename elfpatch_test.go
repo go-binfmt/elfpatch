@@ -224,18 +224,6 @@ func TestSetRpathErrors(t *testing.T) {
 	}
 }
 
-func TestBothRpathAndRunpath(t *testing.T) {
-	b := elfgen.Build(spec(variants[0]))
-	f := mustParse(t, b)
-	// turn the last needed into a second path tag: DT_NEEDED(1) -> DT_RPATH(15)
-	i, _ := f.firstDyn(dtNeeded)
-	binary.LittleEndian.PutUint64(b[f.dyn[i].off:], dtRpath)
-	g := mustParse(t, b)
-	if _, err := g.SetRpath("x", false); !errors.Is(err, ErrAmbiguous) {
-		t.Fatal(err)
-	}
-}
-
 func TestRemoveRpath(t *testing.T) {
 	eachVariant(t, func(t *testing.T, v variant) {
 		p := write(t, elfgen.Build(spec(v)))
