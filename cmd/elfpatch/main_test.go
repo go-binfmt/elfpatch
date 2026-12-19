@@ -151,7 +151,8 @@ func TestRefusals(t *testing.T) {
 		{[]string{"--replace-needed", "a"}, "two arguments"},
 		{[]string{"--bogus", p}, "unknown flag"},
 		{[]string{"--set-rpath", "/x"}, "no FILE"},
-		{[]string{"--set-os-abi", "FreeBSD", p}, "not supported"},
+		{[]string{"--clear-symbol-version", "sym", p}, "not supported"},
+		{[]string{"--set-os-abi", "Plan9", p}, "unrecognized OS ABI"},
 		{[]string{"--set-rpath", "/a", "--add-rpath", "/b", p}, "not allowed with --add-rpath"},
 		{[]string{p}, "nothing to do"},
 		{[]string{"--print-needed", filepath.Join(t.TempDir(), "missing")}, "no such file"},
@@ -190,7 +191,7 @@ func TestVersionAndHelp(t *testing.T) {
 		t.Fatal(out, err)
 	}
 	out, _, err = do(t, "--help")
-	if err != nil || !strings.Contains(out, "--set-rpath") || !strings.Contains(out, "--add-needed") || strings.Contains(out, "--set-os-abi") {
+	if err != nil || !strings.Contains(out, "--set-rpath") || !strings.Contains(out, "--add-needed") || !strings.Contains(out, "--set-os-abi") || strings.Contains(out, "--clear-symbol-version") {
 		t.Fatal(out, err)
 	}
 }

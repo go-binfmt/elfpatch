@@ -1,7 +1,9 @@
 // Command elfpatch is a pure-Go, patchelf-compatible tool for the subset
 // build systems use: --set-rpath, --print-rpath, --set-interpreter,
 // --print-interpreter, --remove-needed, --replace-needed, --print-needed,
-// --shrink-rpath, --print-soname, --version. Phase 1 edits in place and
+// --shrink-rpath, --print-soname, --print-os-abi, --set-os-abi,
+// --print-execstack, --clear-execstack, --set-execstack, --no-default-lib,
+// --add-debug-tag, --version. Phase 1 edits in place and
 // refuses, naming phase 2, anything that would need the file to grow.
 package main
 
@@ -94,7 +96,10 @@ const maxArgFile = 4 << 20
 // that starts with '@' is replaced by the raw bytes of the named file, with no
 // trimming (a trailing newline is part of the value). Unlike patchelf it refuses
 // what cannot be a sane value: a file that is not a regular one (a directory, a
-// pipe, which patchelf reads as empty), one larger than maxArgFile, and one
+// pipe or process substitution, /dev/null; patchelf sizes its read by st_size,
+// patchelf.cc 187-215, so on Linux a pipe should read as empty, which was not
+// run; on macOS it gave patchelf the real value; @/dev/null is an empty value
+// for patchelf; a regular file redirected to @/dev/stdin works in both), one larger than maxArgFile, and one
 // holding a NUL byte (patchelf would truncate the value at it).
 func resolveArg(flag, v string) (string, error) {
 	name, ok := strings.CutPrefix(v, "@")

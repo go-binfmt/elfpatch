@@ -62,7 +62,12 @@ Command-line behaviours taken from patchelf 0.19.3, checked against it by the
   anything, elfpatch bounds it: a missing or unreadable file, a directory or
   other non-regular file, a file over 4 MiB or one holding a NUL byte is an
   error, exit 1, nothing written; a FIFO is refused without being opened, so it
-  cannot hang. An empty `@FILE` is an empty value: for `--set-interpreter` it
+  cannot hang. A pipe or a process substitution (`@<(cmd)`, `@/dev/fd/3`,
+  `@/dev/stdin` from a pipe) is refused too, though patchelf reads it: on macOS
+  it gave patchelf the real value (on Linux patchelf sizes its read by
+  `st_size`, patchelf.cc 187-215, so it should read empty; not run).
+  `@/dev/stdin` redirected from a regular file works in both tools, and
+  `@/dev/null` is an empty value for patchelf and a refusal in elfpatch. An empty `@FILE` is an empty value: for `--set-interpreter` it
   changes nothing (the FILE is still opened and parsed), and for `--add-needed`
   it is refused, as is an empty library name given directly.
 * **`--output` always writes.** With nothing to change (`--set-rpath` to the
@@ -70,7 +75,10 @@ Command-line behaviours taken from patchelf 0.19.3, checked against it by the
   `--output` alone) the input is still copied to the output, atomically, keeping
   its mode and verified like any other write. `--dry-run` writes nothing. A
   symlink at the output path is written through, as patchelf does: the link
-  stays and the file it points to is replaced (a dangling link is replaced).
+  stays and the file it points to is replaced. **A dangling link differs from
+  patchelf**: patchelf creates the link's target and keeps the link, elfpatch
+  replaces the link by a regular file. When the target cannot be created
+  (missing directory, link loop) patchelf exits 1 and elfpatch exits 0.
   An empty `--output ""` writes nothing and exits 0, the FILE still being parsed.
 * **No `.dynamic`.** `--print-rpath`, `--print-needed` and `--print-soname`
   (on a shared object) of a file with no dynamic section fail with exit 1 and
@@ -148,9 +156,12 @@ now carrying the reason.
 | `--add-needed LIB` | repeatable; names sorted and added at the **top** of `.dynamic`, so they are searched first (a name already needed is added again, as patchelf does) |
 | `--replace-needed OLD NEW` | in place when it fits and is unshared; else appended (a suffix of the old name just points into it), and the **version-needed** file names follow |
 | `--page-size N` | page size for the layout |
+| `--print-os-abi`, `--set-os-abi ABI` | `EI_OSABI` by name (patchelf's names and spellings); set in place |
+| `--print-execstack`, `--clear-execstack`, `--set-execstack` | `PF_X` of `PT_GNU_STACK`, in place; prints `execstack: X`, `-` or `?` (no header); `--print-execstack` wins over the other two. **Differs**: with no `PT_GNU_STACK` patchelf always adds a program header (growing or moving the file); elfpatch reuses a spare `PT_NULL` slot, else refuses (`ErrNoSpace`), nothing written |
+| `--no-default-lib` | ORs `DF_1_NODEFLIB` into `DT_FLAGS_1` in place; adds the entry (at the top of `.dynamic`, growing the file) when there is none |
+| `--add-debug-tag` | adds `DT_DEBUG` (growing the file); a no-op when present |
 
-Not done: `--set-os-abi`, `--add-debug-tag`, `--no-default-lib`,
-`--clear-symbol-version`, `--rename-dynamic-symbols`, `--build-resolution-cache`,
+Not done: `--clear-symbol-version`, `--rename-dynamic-symbols`, `--build-resolution-cache`,
 a file with a `.note.nixos.ldcache` note, and `.gnu.version_r` names that live outside
 `.dynstr`. Each is refused with nothing written.
 

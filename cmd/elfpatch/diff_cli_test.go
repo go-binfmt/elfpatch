@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -76,6 +78,14 @@ type cliCase struct {
 	args    []string // {f} is the fixture, {d} the directory
 	// sameBytes lists files that must be byte-identical between the two tools.
 	sameBytes []string
+	// spec, when set, builds the fixture "f" from a layout spec instead.
+	spec *elfgen.LSpec
+	// links are symlinks to create, name -> target (a target relative to the
+	// case directory, or "{d}/..." for an absolute one).
+	links map[string]string
+	// differs states a deliberate difference from patchelf, and makes the case
+	// assert that the two tools DO differ (so the statement cannot rot).
+	differs string
 }
 
 // bare is a statically linked executable's shape: no program headers, so no
@@ -126,8 +136,17 @@ func cliFixtures(t *testing.T) map[string][]byte {
 func (c cliCase) prepare(t *testing.T, fx map[string][]byte) string {
 	t.Helper()
 	d := t.TempDir()
-	if err := os.WriteFile(filepath.Join(d, "f"), fx[c.fixture], 0o755); err != nil {
+	img := fx[c.fixture]
+	if c.spec != nil {
+		img = elfgen.BuildLayout(*c.spec)
+	}
+	if err := os.WriteFile(filepath.Join(d, "f"), img, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	for n, target := range c.links {
+		if err := os.Symlink(strings.ReplaceAll(target, "{d}", d), filepath.Join(d, n)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for n, v := range c.files {
 		if v == "<dir>" {
@@ -179,7 +198,7 @@ func observe(t *testing.T, ref, d string, ok bool, stdout string, same []string)
 			continue
 		}
 		var sb strings.Builder
-		for _, q := range []string{"--print-interpreter", "--print-rpath", "--print-needed", "--print-soname"} {
+		for _, q := range []string{"--print-interpreter", "--print-rpath", "--print-needed", "--print-soname", "--print-os-abi", "--print-execstack"} {
 			c := exec.Command(ref, q, p)
 			var so, se bytes.Buffer
 			c.Stdout, c.Stderr = &so, &se
@@ -192,6 +211,67 @@ func observe(t *testing.T, ref, d string, ok bool, stdout string, same []string)
 		o.bytes[n], _ = os.ReadFile(filepath.Join(d, n))
 	}
 	return o
+}
+
+// abiCases are the os-abi, execstack, no-default-lib and add-debug-tag cases,
+// on 32 and 64-bit images of both byte orders, and the follow-ups of #27.
+func abiCases() []cliCase {
+	var cs []cliCase
+	for _, class := range []int{32, 64} {
+		for _, be := range []bool{false, true} {
+			tag := fmt.Sprintf("%d-%s", class, map[bool]string{false: "LE", true: "BE"}[be])
+			mk := func(f func(s *elfgen.LSpec)) *elfgen.LSpec {
+				s := &elfgen.LSpec{Class: class, BigEndian: be, Interp: "/lib/ld.so", Needed: []string{"libc.so.6"}, Rpath: "/opt/x"}
+				f(s)
+				return s
+			}
+			// os-abi
+			for _, abi := range []uint8{0, 3, 9} {
+				s := mk(func(s *elfgen.LSpec) { s.OSABI = abi })
+				cs = append(cs, cliCase{name: fmt.Sprintf("print-os-abi %d %s", abi, tag), spec: s, args: []string{"--print-os-abi", "{f}"}})
+			}
+			for _, name := range []string{"SYSV", "Linux", "FreeBSD", "NetBSD", "Solaris", "GNU", "freebsd", "ARM", "Standalone"} {
+				s := mk(func(s *elfgen.LSpec) { s.OSABI = 9 })
+				cs = append(cs, cliCase{name: "set-os-abi " + name + " " + tag, spec: s, args: []string{"--set-os-abi", name, "{f}"}})
+			}
+			cs = append(cs,
+				cliCase{name: "set-os-abi unknown " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--set-os-abi", "Plan9", "{f}"}, sameBytes: []string{"f"}},
+				cliCase{name: "set-os-abi to the same value " + tag, spec: mk(func(s *elfgen.LSpec) { s.OSABI = 9 }), args: []string{"--set-os-abi", "FreeBSD", "--output", "{d}/out", "{f}"}, sameBytes: []string{"out"}},
+			)
+			// execstack, with a stack header
+			for _, fl := range []uint32{4, 6, 7} {
+				s := mk(func(s *elfgen.LSpec) { s.Stack = fl })
+				for _, op := range []string{"--print-execstack", "--clear-execstack", "--set-execstack"} {
+					cs = append(cs, cliCase{name: fmt.Sprintf("%s flags=%d %s", op, fl, tag), spec: s, args: []string{op, "{f}"}, sameBytes: []string{"f"}})
+				}
+			}
+			cs = append(cs,
+				cliCase{name: "print-execstack wins over set " + tag, spec: mk(func(s *elfgen.LSpec) { s.Stack = 6 }), args: []string{"--set-execstack", "--print-execstack", "{f}"}, sameBytes: []string{"f"}},
+				cliCase{name: "print-execstack, no PT_GNU_STACK " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--print-execstack", "{f}"}},
+				// patchelf always adds a program header when there is none (it
+				// grows or moves the file); elfpatch reuses a spare PT_NULL, or
+				// refuses.  Compared through --print-execstack, not through bytes.
+				cliCase{name: "set-execstack, no PT_GNU_STACK, no spare slot " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--set-execstack", "{f}"}, differs: "no PT_GNU_STACK and no spare PT_NULL: patchelf adds a program header, elfpatch refuses"},
+				cliCase{name: "clear-execstack, no PT_GNU_STACK, no spare slot " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--clear-execstack", "{f}"}, differs: "no PT_GNU_STACK and no spare PT_NULL: patchelf adds a program header, elfpatch refuses"},
+				// no-default-lib, add-debug-tag
+				cliCase{name: "no-default-lib, DT_FLAGS_1 present " + tag, spec: mk(func(s *elfgen.LSpec) { s.FlagsOne = 0x1 }), args: []string{"--no-default-lib", "{f}"}},
+				cliCase{name: "no-default-lib, already set " + tag, spec: mk(func(s *elfgen.LSpec) { s.FlagsOne = 0x801 }), args: []string{"--no-default-lib", "{f}"}},
+				cliCase{name: "no-default-lib, no DT_FLAGS_1 " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--no-default-lib", "{f}"}},
+				cliCase{name: "add-debug-tag, DT_DEBUG present " + tag, spec: mk(func(s *elfgen.LSpec) { s.Debug = true }), args: []string{"--add-debug-tag", "{f}"}},
+				cliCase{name: "add-debug-tag " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--add-debug-tag", "{f}"}},
+				cliCase{name: "add-debug-tag and no-default-lib " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--add-debug-tag", "--no-default-lib", "{f}"}},
+			)
+		}
+	}
+	// follow-ups of #27
+	cs = append(cs,
+		cliCase{name: "output through a symlink", fixture: "dyn", links: map[string]string{"lnk": "{d}/real"}, files: map[string]string{"real": "old"}, args: []string{"--set-rpath", "/x", "--output", "{d}/lnk", "{f}"}},
+		cliCase{name: "output through a dangling symlink", fixture: "dyn", links: map[string]string{"lnk": "{d}/target"}, args: []string{"--set-rpath", "/x", "--output", "{d}/lnk", "{f}"},
+			differs: "patchelf creates the link's target and keeps the link; elfpatch replaces the link"},
+		cliCase{name: "add-needed empty", fixture: "so", args: []string{"--add-needed", "", "{f}"},
+			differs: "patchelf adds an empty DT_NEEDED entry; elfpatch refuses"},
+	)
+	return cs
 }
 
 func TestDifferentialCLI(t *testing.T) {
@@ -256,6 +336,7 @@ func TestDifferentialCLI(t *testing.T) {
 		{name: "no-sort, in place", fixture: "dyn", args: []string{"--no-sort", "--set-rpath", "/d", "{f}"}},
 		{name: "no-clobber-old-sections, in place", fixture: "dyn", args: []string{"--no-clobber-old-sections", "--set-rpath", "/d", "{f}"}},
 	}
+	cases = append(cases, abiCases()...)
 	ran := 0
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -290,6 +371,12 @@ func TestDifferentialCLI(t *testing.T) {
 				got[i] = observe(t, ref, d, ok, stdout, c.sameBytes)
 			}
 			p, e := got[0], got[1]
+			if c.differs != "" {
+				if reflect.DeepEqual(p, e) {
+					t.Errorf("documented difference (%s) is gone: the two tools now agree", c.differs)
+				}
+				return
+			}
 			if p.ok != e.ok {
 				t.Errorf("patchelf ok=%v, elfpatch ok=%v", p.ok, e.ok)
 			}
