@@ -267,7 +267,10 @@ func TestShrinkUnreadableSearchPath(t *testing.T) {
 	// Counted against SearchPath alone, since the count moves with the build
 	// flags (race, coverage): the refusal costs no more than reading the path.
 	base := testing.AllocsPerRun(20, func() { _, _, _ = f.SearchPath() })
-	if n := testing.AllocsPerRun(20, func() { _, _ = f.ShrinkRpath(nil) }); n > base {
+	// The build adds up to two allocations to the refusal on some platforms (7
+	// against 9 on CI); reading Needed and its found slice adds at least three
+	// more, so a refusal beyond base+2 went on to read it.
+	if n := testing.AllocsPerRun(20, func() { _, _ = f.ShrinkRpath(nil) }); n > base+2 {
 		t.Fatalf("%v allocations against %v for SearchPath: the refusal should come before Needed is read", n, base)
 	}
 }
