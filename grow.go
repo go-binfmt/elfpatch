@@ -22,6 +22,7 @@ func (f *File) adopt(data []byte) error {
 		return fmt.Errorf("%w: the grown image does not parse: %v", ErrVerify, err)
 	}
 	g.allowed, g.touched, g.closer = f.allowed, f.touched, f.closer
+	g.osabi, g.stackFlags, g.stackFromNull = f.osabi, f.stackFlags, f.stackFromNull
 	g.forcedPage, g.renamed, g.sections = f.forcedPage, f.renamed, f.sections
 	g.grown = true
 	*f = *g

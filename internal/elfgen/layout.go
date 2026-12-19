@@ -42,6 +42,8 @@ type LSpec struct {
 	Stack uint32
 	// SparePhdr adds a PT_NULL after every other program header.
 	SparePhdr bool
+	// SpareJunk fills that PT_NULL, past its type, with 0xA5 bytes.
+	SpareJunk bool
 	// FlagsOne adds a DT_FLAGS_1 entry with this value (0 = none).
 	FlagsOne uint64
 	// Debug adds a DT_DEBUG entry.
@@ -346,7 +348,13 @@ func BuildLayout(s LSpec) []byte {
 		ph(0x6474e551, s.Stack, 0, 0, 0, 16) // PT_GNU_STACK
 	}
 	if s.SparePhdr {
-		ph(0, 0, 0, 0, 0, 0) // PT_NULL
+		if s.SpareJunk {
+			// Stale contents after the type, in range so the file still
+			// parses: a reused entry must not keep them.
+			ph(0, 0xA5A5A5A5, 16, 16, 0x1A5A5, 0xA5A5)
+		} else {
+			ph(0, 0, 0, 0, 0, 0) // PT_NULL
+		}
 	}
 
 	// contents

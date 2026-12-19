@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"debug/elf"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -86,6 +87,30 @@ type cliCase struct {
 	// differs states a deliberate difference from patchelf, and makes the case
 	// assert that the two tools DO differ (so the statement cannot rot).
 	differs string
+	// A differs case also pins what each tool leaves: pinElf and pinRef are
+	// substrings of the read-back of "f" (see observe) after elfpatch and after
+	// patchelf, so a difference cannot change unnoticed; refuses states that
+	// elfpatch exits non-zero and leaves "f" byte for byte as it was.
+	pinElf, pinRef string
+	refuses        bool
+}
+
+// dynReads is the dynamic section as debug/elf reads it, so a byte-order slip
+// by either tool shows: DT_FLAGS_1 and DT_DEBUG.
+func dynReads(b []byte) string {
+	ef, err := elf.NewFile(bytes.NewReader(b))
+	if err != nil {
+		return "dyn unreadable"
+	}
+	defer ef.Close()
+	one := func(tag elf.DynTag) string {
+		v, err := ef.DynValue(tag)
+		if err != nil || len(v) == 0 {
+			return "absent"
+		}
+		return fmt.Sprintf("%#x", v[0])
+	}
+	return "flags_1=" + one(elf.DT_FLAGS_1) + " debug=" + one(elf.DT_DEBUG)
 }
 
 // bare is a statically linked executable's shape: no program headers, so no
@@ -205,7 +230,7 @@ func observe(t *testing.T, ref, d string, ok bool, stdout string, same []string)
 			err := c.Run()
 			sb.WriteString(q + " ok=" + map[bool]string{true: "y", false: "n"}[err == nil] + " " + so.String() + "|")
 		}
-		o.reads[e.Name()] = sb.String()
+		o.reads[e.Name()] = sb.String() + dynReads(b)
 	}
 	for _, n := range same {
 		o.bytes[n], _ = os.ReadFile(filepath.Join(d, n))
@@ -251,8 +276,8 @@ func abiCases() []cliCase {
 				// patchelf always adds a program header when there is none (it
 				// grows or moves the file); elfpatch reuses a spare PT_NULL, or
 				// refuses.  Compared through --print-execstack, not through bytes.
-				cliCase{name: "set-execstack, no PT_GNU_STACK, no spare slot " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--set-execstack", "{f}"}, differs: "no PT_GNU_STACK and no spare PT_NULL: patchelf adds a program header, elfpatch refuses"},
-				cliCase{name: "clear-execstack, no PT_GNU_STACK, no spare slot " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--clear-execstack", "{f}"}, differs: "no PT_GNU_STACK and no spare PT_NULL: patchelf adds a program header, elfpatch refuses"},
+				cliCase{name: "set-execstack, no PT_GNU_STACK, no spare slot " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--set-execstack", "{f}"}, sameBytes: []string{"f"}, refuses: true, differs: "no PT_GNU_STACK and no spare PT_NULL: patchelf adds a program header, elfpatch refuses", pinRef: "execstack: X\n"},
+				cliCase{name: "clear-execstack, no PT_GNU_STACK, no spare slot " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--clear-execstack", "{f}"}, sameBytes: []string{"f"}, refuses: true, differs: "no PT_GNU_STACK and no spare PT_NULL: patchelf adds a program header, elfpatch refuses", pinRef: "execstack: -\n"},
 				// no-default-lib, add-debug-tag
 				cliCase{name: "no-default-lib, DT_FLAGS_1 present " + tag, spec: mk(func(s *elfgen.LSpec) { s.FlagsOne = 0x1 }), args: []string{"--no-default-lib", "{f}"}},
 				cliCase{name: "no-default-lib, already set " + tag, spec: mk(func(s *elfgen.LSpec) { s.FlagsOne = 0x801 }), args: []string{"--no-default-lib", "{f}"}},
@@ -261,7 +286,68 @@ func abiCases() []cliCase {
 				cliCase{name: "add-debug-tag " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--add-debug-tag", "{f}"}},
 				cliCase{name: "add-debug-tag and no-default-lib " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--add-debug-tag", "--no-default-lib", "{f}"}},
 			)
+			// a spare PT_NULL, junk in it: patchelf adds a header, elfpatch reuses
+			// the slot; compared through what patchelf reads back
+			for _, op := range [][]string{{"--set-execstack"}, {"--clear-execstack"}, {"--set-execstack", "--set-rpath", "/" + strings.Repeat("s", 300)}} {
+				cs = append(cs, cliCase{
+					name: fmt.Sprintf("spare PT_NULL, %s %s", strings.Join(op[:1], " "), tag),
+					spec: mk(func(s *elfgen.LSpec) { s.SparePhdr = true }), args: append(slices.Clone(op), "{f}"),
+				})
+				// patchelf does not cope with junk in the spare entry (it exits
+				// non-zero and leaves the file unreadable by its own --print-execstack)
+				want := "execstack: X\n"
+				if op[0] == "--clear-execstack" {
+					want = "execstack: -\n"
+				}
+				cs = append(cs, cliCase{
+					name: fmt.Sprintf("spare PT_NULL with junk, %s %s", strings.Join(op[:1], " "), tag),
+					spec: mk(func(s *elfgen.LSpec) { s.SparePhdr, s.SpareJunk = true, true }), args: append(slices.Clone(op), "{f}"),
+					differs: "junk in the spare PT_NULL: patchelf fails, elfpatch reuses the slot and initialises it whole",
+					pinElf:  want, pinRef: "execstack: ?\n",
+				})
+			}
+			// every header flag combined with every edit that grows the file
+			longName := strings.Repeat("l", 300)
+			growing := [][]string{
+				{"--set-rpath", "/" + strings.Repeat("r", 300)},
+				{"--add-needed", "libz.so.1"},
+				{"--set-soname", longName + ".so"},
+				{"--set-interpreter", "/lib/" + longName + "/ld.so"},
+				{"--add-debug-tag"},
+				{"--no-default-lib"},
+			}
+			headerFlags := [][]string{
+				{"--set-os-abi", "FreeBSD"},
+				{"--set-execstack"},
+				{"--clear-execstack"},
+				{"--set-os-abi", "Linux", "--set-execstack", "--no-default-lib", "--add-debug-tag"},
+			}
+			for _, g := range growing {
+				for _, h := range headerFlags {
+					args := append(append(slices.Clone(g), h...), "{f}")
+					cs = append(cs, cliCase{
+						name: fmt.Sprintf("%s with %s %s", g[0], strings.Join(h, " "), tag),
+						spec: mk(func(s *elfgen.LSpec) { s.Stack = 6; s.OSABI = 9 }), args: args,
+					})
+				}
+			}
 		}
+	}
+	// After --no-default-lib on a big-endian image patchelf 0.19.3 writes
+	// DF_1_NODEFLIB without the byte swap (patchelf.cc:2227, 2229, 2243), so
+	// DT_FLAGS_1 is garbage there; elfpatch writes the right value.  The pins
+	// state both, so neither can move unnoticed.
+	for i := range cs {
+		c := &cs[i]
+		if c.spec == nil || !c.spec.BigEndian || !slices.Contains(c.args, "--no-default-lib") {
+			continue
+		}
+		// what patchelf ORs into the entry, in the wrong byte order
+		swapped := map[int]uint64{32: 0x80000, 64: 0x8000000000000}[c.spec.Class]
+		have := uint64(c.spec.FlagsOne)
+		c.differs = "big-endian: patchelf writes DF_1_NODEFLIB without the byte swap"
+		c.pinElf = fmt.Sprintf("flags_1=%#x ", have|0x800)
+		c.pinRef = fmt.Sprintf("flags_1=%#x ", have|swapped)
 	}
 	// follow-ups of #27
 	cs = append(cs,
@@ -374,6 +460,22 @@ func TestDifferentialCLI(t *testing.T) {
 			if c.differs != "" {
 				if reflect.DeepEqual(p, e) {
 					t.Errorf("documented difference (%s) is gone: the two tools now agree", c.differs)
+				}
+				if c.pinElf != "" && !strings.Contains(e.reads["f"], c.pinElf) {
+					t.Errorf("elfpatch leaves %q, want it to contain %q", e.reads["f"], c.pinElf)
+				}
+				if c.pinRef != "" && !strings.Contains(p.reads["f"], c.pinRef) {
+					t.Errorf("patchelf leaves %q, want it to contain %q", p.reads["f"], c.pinRef)
+				}
+				if c.refuses {
+					if e.ok {
+						t.Errorf("elfpatch succeeded, want a refusal")
+					}
+					orig := c.prepare(t, fx)
+					want, _ := os.ReadFile(filepath.Join(orig, "f"))
+					if !bytes.Equal(e.bytes["f"], want) {
+						t.Errorf("elfpatch changed the file it refused")
+					}
 				}
 				return
 			}

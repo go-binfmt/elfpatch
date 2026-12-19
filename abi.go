@@ -7,9 +7,17 @@ import (
 
 // The operations in this file follow patchelf 0.19.3: modifyOsAbi
 // (patchelf.cc:1567-1627), modifyExecstack (2836-2913), noDefaultLib
-// (2213-2249) and addDebugTag (2251-2279). The constants are from the gABI
-// (EI_OSABI in e_ident, PT_GNU_STACK and PF_X from the program header table,
-// DF_1_NODEFLIB and DT_DEBUG from the dynamic section).
+// (2213-2249) and addDebugTag (2251-2279). The constants come from the texts
+// that were opened: elf(5) (man7.org/linux/man-pages/man5/elf.5.html) for the
+// eighth e_ident byte, "the operating system and ABI to which the object is
+// targeted", the ELFOSABI_* values, and PT_GNU_STACK, "a GNU extension which is
+// used by the Linux kernel to control the state of the stack via the flags set
+// in the p_flags member"; and the Oracle Linker and Libraries Guide, Table 7-34
+// (docs.oracle.com/cd/E19120-01/open.solaris/819-0690/chapter6-42444), for
+// DF_1_NODEFLIB = 0x800 in DT_FLAGS_1, "ignore the default library search path".
+// What a missing PT_GNU_STACK means to a loader was not found in either text.
+// The gABI chapter itself (refspecs.linuxfoundation.org) answered with an
+// access-denied page, so it is not cited.
 const (
 	eiOSABI = 7
 
@@ -59,10 +67,12 @@ func (f *File) SetOSABI(name string) ([]Change, error) {
 		return nil, nil
 	}
 	f.write(eiOSABI, []byte{v})
+	f.osabi = v
+	f.touched |= tOSABI
 	return []Change{{"os-abi", old, f.OSABI()}}, nil
 }
 
-// flagsOff is where p_flags of a program header sits.
+// phFlagsOff is where p_flags of a program header sits.
 func (f *File) phFlagsOff(p *prog) uint64 {
 	if f.Class == 32 {
 		return p.hdrOff + 24
@@ -112,20 +122,23 @@ func (f *File) SetExecStack(exec bool) ([]Change, error) {
 		if p == nil {
 			return nil, &NoSpaceError{Field: "execstack", Need: 1, Cause: fmt.Errorf("no PT_GNU_STACK and no spare program header")}
 		}
-		w := make([]byte, 4)
-		f.Order.PutUint32(w, ptGnuStack)
-		f.write(p.hdrOff, w)
-		al := uint64(1)
+		// The whole entry is initialised, as patchelf's `header = {}` does: a
+		// spare PT_NULL may hold junk in the fields no one reads.
 		if f.Class == 32 {
-			w = make([]byte, 4)
-			f.Order.PutUint32(w, uint32(al))
-			f.write(p.hdrOff+28, w)
+			w := make([]byte, 32)
+			f.Order.PutUint32(w[0:], ptGnuStack)
+			f.Order.PutUint32(w[24:], uint32(flags))
+			f.Order.PutUint32(w[28:], 1)
+			f.write(p.hdrOff, w)
 		} else {
-			w = make([]byte, 8)
-			f.Order.PutUint64(w, al)
-			f.write(p.hdrOff+48, w)
+			w := make([]byte, 56)
+			f.Order.PutUint32(w[0:], ptGnuStack)
+			f.Order.PutUint32(w[4:], flags)
+			f.Order.PutUint64(w[48:], 1)
+			f.write(p.hdrOff, w)
 		}
 		p.typ = ptGnuStack
+		f.stackFromNull = true
 	} else {
 		cur := f.Order.Uint32(f.data[f.phFlagsOff(p):])
 		flags = cur &^ pfX
@@ -139,6 +152,10 @@ func (f *File) SetExecStack(exec bool) ([]Change, error) {
 	w := make([]byte, 4)
 	f.Order.PutUint32(w, flags)
 	f.write(f.phFlagsOff(p), w)
+	// Declared for the verifier of a grown file: the one flags value this
+	// header may end with, and (stackFromNull) that it was a PT_NULL before.
+	f.stackFlags = flags
+	f.touched |= tStack
 	return []Change{{"execstack", old, f.ExecStack()}}, nil
 }
 

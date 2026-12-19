@@ -135,6 +135,10 @@ func checkGrown(a, b *layout, f *File) {
 		clear(l.h[l.l.atShnum() : l.l.atShnum()+2])
 		clear(l.h[l.l.atShstrndx() : l.l.atShstrndx()+2])
 	}
+	// --set-os-abi declared one byte; the header must read exactly that.
+	if f.touched&tOSABI != 0 {
+		ha[eiOSABI] = f.osabi
+	}
 	if !bytes.Equal(ha, hb) {
 		b.vfail("ELF header changed")
 	}
@@ -214,7 +218,7 @@ func checkGrown(a, b *layout, f *File) {
 	}
 
 	checkStrings(a, b, f)
-	checkSegments(a, b)
+	checkSegments(a, b, f)
 }
 
 const shtVerneedType = 0x6ffffffe
@@ -483,7 +487,7 @@ func checkStrings(a, b *layout, f *File) {
 	}
 }
 
-func checkSegments(a, b *layout) {
+func checkSegments(a, b *layout, f *File) {
 	n := uint64(len(b.data))
 	var loads []phdr
 	for _, p := range b.ph {
@@ -600,6 +604,30 @@ func checkSegments(a, b *layout) {
 		return m
 	}
 	ka, kb := kinds(a), kinds(b)
+	// --set/--clear-execstack declared its result: the flags PT_GNU_STACK ends
+	// with and, when there was none, the one spare PT_NULL that became it (an
+	// entry that is zero but for its type, flags and an alignment of 1).
+	if f.touched&tStack != 0 {
+		if f.stackFromNull {
+			if len(ka[ptGnuStack]) != 0 || len(ka[ptNull]) == 0 {
+				b.vfail("PT_GNU_STACK declared from a PT_NULL that the input does not have")
+			}
+			ka[ptNull] = ka[ptNull][1:]
+			if len(ka[ptNull]) == 0 {
+				delete(ka, ptNull)
+			}
+			ka[ptGnuStack] = []phdr{{typ: ptGnuStack, flags: f.stackFlags, align: 1}}
+			for _, y := range kb[ptGnuStack] {
+				if y.off != 0 || y.paddr != 0 {
+					b.vfail("PT_GNU_STACK made from a PT_NULL keeps stale fields")
+				}
+			}
+		} else if xs := ka[ptGnuStack]; len(xs) > 0 {
+			xs = slices.Clone(xs)
+			xs[0].flags = f.stackFlags
+			ka[ptGnuStack] = xs
+		}
+	}
 	if len(ka) != len(kb) {
 		b.vfail("the set of segment types changed")
 	}

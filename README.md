@@ -157,8 +157,8 @@ now carrying the reason.
 | `--replace-needed OLD NEW` | in place when it fits and is unshared; else appended (a suffix of the old name just points into it), and the **version-needed** file names follow |
 | `--page-size N` | page size for the layout |
 | `--print-os-abi`, `--set-os-abi ABI` | `EI_OSABI` by name (patchelf's names and spellings); set in place |
-| `--print-execstack`, `--clear-execstack`, `--set-execstack` | `PF_X` of `PT_GNU_STACK`, in place; prints `execstack: X`, `-` or `?` (no header); `--print-execstack` wins over the other two. **Differs**: with no `PT_GNU_STACK` patchelf always adds a program header (growing or moving the file); elfpatch reuses a spare `PT_NULL` slot, else refuses (`ErrNoSpace`), nothing written |
-| `--no-default-lib` | ORs `DF_1_NODEFLIB` into `DT_FLAGS_1` in place; adds the entry (at the top of `.dynamic`, growing the file) when there is none |
+| `--print-execstack`, `--clear-execstack`, `--set-execstack` | `PF_X` of `PT_GNU_STACK`, in place; prints `execstack: X`, `-` or `?` (no header); `--print-execstack` wins over the other two. **Differs**: with no `PT_GNU_STACK` patchelf always adds a program header (growing or moving the file); elfpatch reuses a spare `PT_NULL` slot (the whole entry is initialised: type, flags, alignment 1, every other field zero), else refuses (`ErrNoSpace`), nothing written. patchelf fails on a spare slot holding junk; elfpatch does not |
+| `--no-default-lib` | ORs `DF_1_NODEFLIB` (0x800, "ignore the default library search path") into `DT_FLAGS_1` in place; adds the entry (at the top of `.dynamic`, growing the file) when there is none. **Differs on big-endian images**: patchelf 0.19.3 omits the byte swap of the flag (patchelf.cc:2227, 2229, 2243), so it writes `0x8000000000000` (64-bit) or `0x80000` (32-bit) ORed into the entry; elfpatch writes `0x800`. The differential lane pins both values |
 | `--add-debug-tag` | adds `DT_DEBUG` (growing the file); a no-op when present |
 
 Not done: `--clear-symbol-version`, `--rename-dynamic-symbols`, `--build-resolution-cache`,

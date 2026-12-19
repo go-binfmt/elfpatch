@@ -309,3 +309,92 @@ func TestAbiGrowthGuards(t *testing.T) {
 		})
 	})
 }
+
+// A reused PT_NULL is initialised whole: nothing of its previous contents
+// survives but the type, flags and alignment that PT_GNU_STACK carries.
+func TestSpareNullIsInitialisedWhole(t *testing.T) {
+	eachClassOrder(t, func(t *testing.T, class int, be bool) {
+		s := abiSpec(class, be)
+		s.SparePhdr, s.SpareJunk = true, true
+		out, _ := gpatch(t, elfgen.BuildLayout(s), Options{}, func(f *File) ([]Change, error) { return f.SetExecStack(true) })
+		ef, err := elf.NewFile(bytes.NewReader(out))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, p := range ef.Progs {
+			if p.Type != elf.PT_GNU_STACK {
+				continue
+			}
+			n++
+			if p.Off != 0 || p.Vaddr != 0 || p.Paddr != 0 || p.Filesz != 0 || p.Memsz != 0 || p.Align != 1 || p.Flags != elf.PF_R|elf.PF_W|elf.PF_X {
+				t.Errorf("PT_GNU_STACK entry %+v keeps stale fields", p.ProgHeader)
+			}
+		}
+		if n != 1 {
+			t.Errorf("%d PT_GNU_STACK entries, want 1", n)
+		}
+	})
+}
+
+// Every header flag combined with every edit that grows the file passes the
+// post-write verification, and each declared change lands.
+func TestFlagsWithGrowingEdits(t *testing.T) {
+	long := string(bytes.Repeat([]byte("/very/long/rpath"), 40))
+	grow := []struct {
+		name string
+		run  func(*File) ([]Change, error)
+	}{
+		{"rpath", func(f *File) ([]Change, error) { return f.SetRpath(long, false) }},
+		{"needed", func(f *File) ([]Change, error) { return f.AddNeeded("libz.so.1") }},
+		{"soname", func(f *File) ([]Change, error) { return f.SetSoname("libverylong-" + long + ".so") }},
+		{"interp", func(f *File) ([]Change, error) { return f.SetInterpreter("/lib/" + long + "/ld.so") }},
+		{"debug", func(f *File) ([]Change, error) { return f.AddDebugTag() }},
+		{"nodeflib", func(f *File) ([]Change, error) { return f.NoDefaultLib() }},
+	}
+	flags := []struct {
+		name string
+		run  func(*File) ([]Change, error)
+		want func(*File) string
+	}{
+		{"osabi", func(f *File) ([]Change, error) { return f.SetOSABI("FreeBSD") }, func(f *File) string { return f.OSABI() }},
+		{"execstack", func(f *File) ([]Change, error) { return f.SetExecStack(true) }, func(f *File) string { return f.ExecStack() }},
+		{"clearexec", func(f *File) ([]Change, error) { return f.SetExecStack(false) }, func(f *File) string { return f.ExecStack() }},
+	}
+	wantOf := map[string]string{"osabi": "FreeBSD", "execstack": "X", "clearexec": "-"}
+	eachClassOrder(t, func(t *testing.T, class int, be bool) {
+		for _, layout := range []string{"stack", "spare"} {
+			for _, g := range grow {
+				for _, fl := range flags {
+					for _, order := range []bool{false, true} {
+						s := abiSpec(class, be)
+						if layout == "stack" {
+							s.Stack = 6
+						} else {
+							s.SparePhdr = true
+						}
+						name := fmt.Sprintf("%s/%s+%s/%v", layout, g.name, fl.name, order)
+						out, _ := gpatch(t, elfgen.BuildLayout(s), Options{}, func(f *File) ([]Change, error) {
+							a, b := g.run, fl.run
+							if order {
+								a, b = b, a
+							}
+							c1, err := a(f)
+							if err != nil {
+								return nil, err
+							}
+							c2, err := b(f)
+							return append(c1, c2...), err
+						})
+						if got := fl.want(parseT(t, out)); got != wantOf[fl.name] {
+							t.Errorf("%s: %q, want %q", name, got, wantOf[fl.name])
+						}
+						if _, err := elf.NewFile(bytes.NewReader(out)); err != nil {
+							t.Errorf("%s: debug/elf: %v", name, err)
+						}
+					}
+				}
+			}
+		}
+	})
+}
