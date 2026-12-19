@@ -28,6 +28,9 @@ func TestRefsIntoScansOnce(t *testing.T) {
 	if err != nil || shared {
 		t.Fatalf("shared %v, err %v: the references end at another NUL", shared, err)
 	}
+	if scanned == 0 {
+		t.Fatal("nothing scanned: the scan no longer goes through the refsScanned seam")
+	}
 	if scanned > 2*len(str) {
 		t.Fatalf("%d bytes scanned for %d references to a %d-byte string: more than one pass over %d bytes", scanned, refs, long, len(str))
 	}
@@ -40,6 +43,9 @@ func TestRefsIntoScansOnce(t *testing.T) {
 	shared, err = f.refsInto(start, n, nil)
 	if err != nil || !shared {
 		t.Fatalf("shared %v, err %v: the string reaching the range holds a reference", shared, err)
+	}
+	if scanned == 0 {
+		t.Fatal("nothing scanned: the scan no longer goes through the refsScanned seam")
 	}
 	if scanned > 2*len(str) {
 		t.Fatalf("%d bytes scanned, more than one pass over %d bytes", scanned, len(str))
