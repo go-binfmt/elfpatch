@@ -438,6 +438,9 @@ func inPlaceCheck(src io.ReaderAt, orig []byte, size int, f *File) func(*os.File
 	}
 }
 
+// statTemp reads the temp file's size; a variable so that a test can make it fail.
+var statTemp = (*os.File).Stat
+
 // writeTemp is the one atomic write: a temp file next to dest is filled, given
 // the original mode, judged by check (the file as written, not as intended:
 // check reads it back), and only then renamed over dest. The file must have
@@ -465,7 +468,7 @@ func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os
 			return err
 		}
 	}
-	if st, err := tmp.Stat(); err != nil {
+	if st, err := statTemp(tmp); err != nil {
 		return err
 	} else if st.Size() != int64(size) {
 		return fmt.Errorf("%w: %s has %d bytes, not %d", ErrVerify, name, st.Size(), size)
