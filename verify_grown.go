@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 )
 
 // verifyGrown judges a grown image. verify cannot: when the layout changes,
@@ -103,17 +102,37 @@ func (l *layout) groups() map[string][]int {
 	return m
 }
 
-func (l *layout) cstr(sec shdr, o uint64) (string, bool) {
+// secNameBytes is secName without the copy.
+func (l *layout) secNameBytes(i int) []byte {
+	b := l.names[l.sh[i].name:]
+	if j := bytes.IndexByte(b, 0); j >= 0 {
+		return b[:j]
+	}
+	return nil
+}
+
+// cstrAt locates the NUL-terminated string at offset o of section sec without
+// copying it: the bytes are l.data[at : at+n].
+func (l *layout) cstrAt(sec shdr, o uint64) (at, n uint64, ok bool) {
 	if sec.typ == shtNobits || o >= sec.size || !inRange(sec.off, sec.size, uint64(len(l.data))) {
-		return "", false
+		return 0, 0, false
 	}
 	b := l.data[sec.off+o : sec.off+sec.size]
-	for i, c := range b {
-		if c == 0 {
-			return string(b[:i]), true
-		}
+	i := bytes.IndexByte(b, 0)
+	if i < 0 {
+		return 0, 0, false
 	}
-	return "", false
+	return sec.off + o, uint64(i), true
+}
+
+// cstr is cstrAt with one copy of the string; the missing-NUL refusal lives in
+// cstrAt.
+func (l *layout) cstr(sec shdr, o uint64) (string, bool) {
+	at, n, ok := l.cstrAt(sec, o)
+	if !ok {
+		return "", false
+	}
+	return string(l.data[at : at+n]), true
 }
 
 const (
@@ -363,18 +382,73 @@ func checkSymbols(a, b *layout, sa, sb shdr, pair map[int]int, name string) {
 	}
 }
 
+// The kinds of reference collectStrings reports.
+const (
+	refSym uint8 = iota
+	refNeedFile
+	refNeedAux
+	refDef
+	refDynD // DT_AUXILIARY (0x7ffffffd)
+	refDynF // DT_FILTER (0x7fffffff)
+)
+
+var refKindName = [...]string{"sym", "need-file", "need-aux", "def", "dyn0x7ffffffd", "dyn0x7fffffff"}
+
+// strRef is one reference to a string: the section it comes from, its kind, and
+// where the string lies in the image. It holds no copy of the string: a table
+// may send any number of references to one long string, and copying it for each
+// would cost memory in proportion to their product, not to the file.
+type strRef struct {
+	sec     int32
+	kind    uint8
+	at, len uint64
+}
+
+// strRefs is what collectStrings reads from one layout.
+type strRefs struct {
+	l    *layout
+	refs []strRef
+}
+
+func (s *strRefs) text(r strRef) []byte { return s.l.data[r.at : r.at+r.len] }
+
+// name of the string, after the renaming of the edit when there is one.
+func (s *strRefs) describe(r strRef, renamed map[string]string) string {
+	t := string(s.text(r))
+	if rn, ok := renamed[t]; ok && r.kind == refNeedFile {
+		t = rn
+	}
+	return s.l.secName(int(r.sec)) + "|" + refKindName[r.kind] + ":" + t
+}
+
+// same tells whether reference i of a and j of b are the same reference to the
+// same text, a's vn_file names being mapped through renamed.
+func (a *strRefs) same(i int, b *strRefs, j int, renamed map[string]string) bool {
+	x, y := a.refs[i], b.refs[j]
+	if x.kind != y.kind || !bytes.Equal(a.l.secNameBytes(int(x.sec)), b.l.secNameBytes(int(y.sec))) {
+		return false
+	}
+	t := a.text(x)
+	if x.kind == refNeedFile {
+		if rn, ok := renamed[string(t)]; ok {
+			return string(b.text(y)) == rn
+		}
+	}
+	return bytes.Equal(t, b.text(y))
+}
+
 // strings reads every string a section other than .dynamic refers to.
-func collectStrings(l *layout, renamed map[string]string) []string {
-	var out []string
+func collectStrings(l *layout) *strRefs {
+	out := &strRefs{l: l}
 	// One budget per document, shared by every section: sections may overlap.
 	needBudget := newAuxBudget("Vernaux", len(l.data))
 	defBudget := newAuxBudget("Verdaux", len(l.data))
-	str := func(sec shdr, o uint64, what string) string {
-		s, ok := l.cstr(sec, o)
+	add := func(sec int, kind uint8, tab shdr, o uint64, what string) {
+		at, n, ok := l.cstrAt(tab, o)
 		if !ok {
 			l.vfail("%s: string offset %d outside its table", what, o)
 		}
-		return s
+		out.refs = append(out.refs, strRef{sec: int32(sec), kind: kind, at: at, len: n})
 	}
 	for i := 1; i < len(l.sh); i++ {
 		s := l.sh[i]
@@ -390,7 +464,7 @@ func collectStrings(l *layout, renamed map[string]string) []string {
 				ent = 16
 			}
 			for at := uint64(0); at+ent <= uint64(len(b)); at += ent {
-				out = append(out, l.secName(i)+"|sym:"+str(tab, uint64(l.order.Uint32(b[at:])), "dynsym"))
+				add(i, refSym, tab, uint64(l.order.Uint32(b[at:])), "dynsym")
 			}
 		case shtVerneedType:
 			tab := l.sh[s.link]
@@ -400,11 +474,7 @@ func collectStrings(l *layout, renamed map[string]string) []string {
 				if !inRange(off, 16, uint64(len(b))) {
 					l.vfail("Verneed outside its section")
 				}
-				file := str(tab, uint64(l.order.Uint32(b[off+4:])), "vn_file")
-				if r, ok := renamed[file]; ok {
-					file = r
-				}
-				out = append(out, l.secName(i)+"|need-file:"+file)
+				add(i, refNeedFile, tab, uint64(l.order.Uint32(b[off+4:])), "vn_file")
 				cnt := uint64(l.order.Uint16(b[off+2:]))
 				ao := off + uint64(l.order.Uint32(b[off+8:]))
 				for j := uint64(0); j < cnt; j++ {
@@ -414,7 +484,7 @@ func collectStrings(l *layout, renamed map[string]string) []string {
 					if err := needBudget.visit(); err != nil {
 						l.vfail("%v", err)
 					}
-					out = append(out, l.secName(i)+"|need-aux:"+str(tab, uint64(l.order.Uint32(b[ao+8:])), "vna_name"))
+					add(i, refNeedAux, tab, uint64(l.order.Uint32(b[ao+8:])), "vna_name")
 					an := uint64(l.order.Uint32(b[ao+12:]))
 					if an == 0 {
 						break
@@ -444,7 +514,7 @@ func collectStrings(l *layout, renamed map[string]string) []string {
 					if err := defBudget.visit(); err != nil {
 						l.vfail("%v", err)
 					}
-					out = append(out, l.secName(i)+"|def:"+str(tab, uint64(l.order.Uint32(b[ao:])), "vda_name"))
+					add(i, refDef, tab, uint64(l.order.Uint32(b[ao:])), "vda_name")
 					an := uint64(l.order.Uint32(b[ao+4:]))
 					if an == 0 {
 						break
@@ -463,26 +533,29 @@ func collectStrings(l *layout, renamed map[string]string) []string {
 		ds := l.sh[di]
 		tab := l.sh[l.must(".dynstr")]
 		for _, e := range l.dynList(ds) {
-			if e.tag == 0x7ffffffd || e.tag == 0x7fffffff {
-				out = append(out, fmt.Sprintf(".dynamic|dyn%#x:%s", e.tag, str(tab, e.val, "dynamic")))
+			switch e.tag {
+			case 0x7ffffffd:
+				add(di, refDynD, tab, e.val, "dynamic")
+			case 0x7fffffff:
+				add(di, refDynF, tab, e.val, "dynamic")
 			}
 		}
 	}
 	// section order is not preserved by a rewrite; order within a section is
-	slices.SortStableFunc(out, func(x, y string) int {
-		return strings.Compare(x[:strings.IndexByte(x, '|')], y[:strings.IndexByte(y, '|')])
+	slices.SortStableFunc(out.refs, func(x, y strRef) int {
+		return bytes.Compare(l.secNameBytes(int(x.sec)), l.secNameBytes(int(y.sec)))
 	})
 	return out
 }
 
 func checkStrings(a, b *layout, f *File) {
-	sa, sb := collectStrings(a, f.renamed), collectStrings(b, nil)
-	if len(sa) != len(sb) {
-		b.vfail("%d symbol and version name references became %d", len(sa), len(sb))
+	sa, sb := collectStrings(a), collectStrings(b)
+	if len(sa.refs) != len(sb.refs) {
+		b.vfail("%d symbol and version name references became %d", len(sa.refs), len(sb.refs))
 	}
-	for i := range sa {
-		if sa[i] != sb[i] {
-			b.vfail("a string reference changed: %q became %q", sa[i], sb[i])
+	for i := range sa.refs {
+		if !sa.same(i, sb, i, f.renamed) {
+			b.vfail("a string reference changed: %q became %q", sa.describe(sa.refs[i], f.renamed), sb.describe(sb.refs[i], nil))
 		}
 	}
 }

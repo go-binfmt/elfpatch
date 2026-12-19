@@ -770,7 +770,7 @@ func (f *File) ReplaceNeeded(old, new string) ([]Change, error) {
 				return nil, ix.err
 			}
 			if ix.overlapsRead(f.strOff+e.val, uint64(len(s))) {
-				return nil, fmt.Errorf("%w: a symbol or version table overlaps the needed string", ErrAmbiguous)
+				return nil, fmt.Errorf("%w: a symbol, version or hash table, or the dynamic section, overlaps the needed string", ErrAmbiguous)
 			}
 			buf := make([]byte, len(s))
 			copy(buf, new)
