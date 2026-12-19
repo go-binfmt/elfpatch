@@ -354,6 +354,7 @@ func collectStrings(l *layout, renamed map[string]string) []string {
 			tab := l.sh[s.link]
 			b := l.secBytes(s)
 			off := uint64(0)
+			budget := newAuxBudget("Vernaux", len(b))
 			for steps := 0; steps < len(b); steps++ {
 				if !inRange(off, 16, uint64(len(b))) {
 					l.vfail("Verneed outside its section")
@@ -368,6 +369,9 @@ func collectStrings(l *layout, renamed map[string]string) []string {
 				for j := uint64(0); j < cnt; j++ {
 					if !inRange(ao, 16, uint64(len(b))) {
 						l.vfail("Vernaux outside its section")
+					}
+					if err := budget.visit(); err != nil {
+						l.vfail("%v", err)
 					}
 					out = append(out, l.secName(i)+"|need-aux:"+str(tab, uint64(l.order.Uint32(b[ao+8:])), "vna_name"))
 					an := uint64(l.order.Uint32(b[ao+12:]))
@@ -386,6 +390,7 @@ func collectStrings(l *layout, renamed map[string]string) []string {
 			tab := l.sh[s.link]
 			b := l.secBytes(s)
 			off := uint64(0)
+			budget := newAuxBudget("Verdaux", len(b))
 			for steps := 0; steps < len(b); steps++ {
 				if !inRange(off, 20, uint64(len(b))) {
 					l.vfail("Verdef outside its section")
@@ -395,6 +400,9 @@ func collectStrings(l *layout, renamed map[string]string) []string {
 				for j := uint64(0); j < cnt; j++ {
 					if !inRange(ao, 8, uint64(len(b))) {
 						l.vfail("Verdaux outside its section")
+					}
+					if err := budget.visit(); err != nil {
+						l.vfail("%v", err)
 					}
 					out = append(out, l.secName(i)+"|def:"+str(tab, uint64(l.order.Uint32(b[ao:])), "vda_name"))
 					an := uint64(l.order.Uint32(b[ao+4:]))

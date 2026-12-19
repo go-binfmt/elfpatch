@@ -212,7 +212,9 @@ func sharedChain(k int) *File {
 
 // The index must cost memory linear in the file: the k*k references a shared
 // chain delivers are a set, not a list. Before the set, a 32 KiB file allocated
-// 41.7 MB and a 64 KiB one 160.7 MB (quadruple for double).
+// 41.7 MB and a 64 KiB one 160.7 MB (quadruple for double). Such a file is now
+// refused (the visits are bounded, see vernaux_budget_test.go); the allocation
+// of the refusal is still measured.
 func TestReplaceNeededMemoryIsLinear(t *testing.T) {
 	for _, k := range []int{500, 1000} {
 		f := sharedChain(k)
@@ -222,8 +224,8 @@ func TestReplaceNeededMemoryIsLinear(t *testing.T) {
 		runtime.ReadMemStats(&before)
 		cs, err := f.ReplaceNeeded("libold.so", "libnew.so")
 		runtime.ReadMemStats(&after)
-		if err != nil || len(cs) != 1 {
-			t.Fatalf("k=%d: %d changes, err %v", k, len(cs), err)
+		if !errors.Is(err, ErrCorrupt) || len(cs) != 0 {
+			t.Fatalf("k=%d: %d changes, err %v, want ErrCorrupt", k, len(cs), err)
 		}
 		got := after.TotalAlloc - before.TotalAlloc
 		t.Logf("k=%d: %d-byte file, %d references visited, %d bytes allocated", k, size, k*k, got)
@@ -266,6 +268,63 @@ func TestReplaceNeededRefusesTablesOverlappingTheString(t *testing.T) {
 		if !bytes.Equal(f.data, before) {
 			t.Fatal("a refused edit changed the file")
 		}
+	})
+	// The hash tables that size .dynsym and the dynamic entries themselves are
+	// read as well: one lying inside the string is refused too. Big-endian, so
+	// that the byte of the string that lands in the read word is its low one.
+	bigFile := func() *File {
+		data := make([]byte, 4096)
+		copy(data[40:], "libold.so")
+		return &File{Class: 64, Order: binary.BigEndian, data: data, hasStr: true, strLen: 4096,
+			progs: []prog{{typ: ptLoad, filesz: 4096}}}
+	}
+	refused := func(t *testing.T, f *File) {
+		t.Helper()
+		before := bytes.Clone(f.data)
+		if _, err := f.ReplaceNeeded("libold.so", "a.so"); !errors.Is(err, ErrAmbiguous) {
+			t.Fatalf("err %v, want ErrAmbiguous", err)
+		}
+		if !bytes.Equal(f.data, before) {
+			t.Fatal("a refused edit changed the file")
+		}
+	}
+	t.Run("dt_hash", func(t *testing.T) {
+		f := bigFile()
+		// nchain is read at 37..40, the last byte is the string's first one.
+		f.dyn = []dynEnt{{tag: dtNeeded, val: 40}, {tag: dtSymtab, val: 1000}, {tag: dtHash, val: 33}}
+		refused(t, f)
+	})
+	t.Run("dt_gnu_hash", func(t *testing.T) {
+		f := bigFile()
+		// symoffset is read at 37..40; with no bucket it sizes .dynsym.
+		f.dyn = []dynEnt{{tag: dtNeeded, val: 40}, {tag: dtSymtab, val: 1000}, {tag: dtGnuHash, val: 33}}
+		refused(t, f)
+	})
+	// DT_GNU_HASH at 21: one bucket (read at 37..40), no bloom word, symoffset 0.
+	// The bucket's last byte is the string's first, 'l' = 108, the highest
+	// symbol, so the chain is read at 41+4*108 = 473 and an odd word ends it:
+	// 109 symbols.
+	gnu := func() *File {
+		f := bigFile()
+		f.data[24] = 1
+		f.dyn = []dynEnt{{tag: dtNeeded, val: 40}, {tag: dtSymtab, val: 1000}, {tag: dtGnuHash, val: 21}}
+		return f
+	}
+	t.Run("gnu_hash_bucket", func(t *testing.T) {
+		f := gnu()
+		f.data[476] = 1
+		refused(t, f)
+	})
+	t.Run("gnu_hash_chain", func(t *testing.T) {
+		f := gnu()
+		copy(f.data[473:], "libold.so") // the chain word "libo" is odd: it ends the chain
+		f.dyn[0].val = 473
+		refused(t, f)
+	})
+	t.Run("dynamic", func(t *testing.T) {
+		f := bigFile()
+		f.dyn = []dynEnt{{tag: dtNeeded, val: 40, off: 44}}
+		refused(t, f)
 	})
 	t.Run("apart", func(t *testing.T) {
 		// Control: the same table, away from the string, is edited.

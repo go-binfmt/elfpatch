@@ -166,6 +166,14 @@ func (f *File) buildRefIndex() refIndex {
 			ix.read[b/64] |= 1 << (b % 64)
 		}
 	}
+	// The dynamic entries themselves: the values above were read from them.
+	entSize := uint64(16)
+	if f.Class == 32 {
+		entSize = 8
+	}
+	for _, e := range f.dyn {
+		f.readSpan(e.off, entSize)
+	}
 	ix.err = f.eachForeignName(func(r uint64) {
 		if r < f.strLen {
 			seen[r/64] |= 1 << (r % 64)
@@ -274,6 +282,34 @@ func (f *File) eachForeignName(fn func(uint64)) error {
 	return nil
 }
 
+// auxBudget bounds the auxiliary entries (Vernaux, Verdaux) one walk of a
+// version table may visit. Each record lists vn_cnt (vd_cnt) entries from
+// vn_aux (vd_aux), and nothing in the format stops several records from
+// pointing at one long chain: k records over a chain of k entries cost k*k
+// visits from a file of O(k) bytes. A table whose chains are disjoint holds an
+// entry per 16 (Vernaux) or 8 (Verdaux) bytes, so it needs at most one visit
+// per 8 bytes of the file; the budget is one per byte, 8 times that, so a
+// legitimate file, even one that shares a few chains, never reaches it, and a
+// hostile one is refused after at most len(file) visits. Visiting each entry
+// once would not do: vn_cnt may differ between records sharing a chain.
+type auxBudget struct {
+	what      string
+	left, max uint64
+}
+
+func newAuxBudget(what string, size int) *auxBudget {
+	return &auxBudget{what: what, left: uint64(size), max: uint64(size)}
+}
+
+// visit counts one entry and refuses the one past the budget.
+func (b *auxBudget) visit() error {
+	if b.left == 0 {
+		return corrupt("more than %d %s entries visited in a file of that many bytes: chains overlap", b.max, b.what)
+	}
+	b.left--
+	return nil
+}
+
 // walkVer walks DT_VERNEED: Elf_Verneed {vn_version u16, vn_cnt u16,
 // vn_file u32, vn_aux u32, vn_next u32} then Elf_Vernaux {vna_hash u32,
 // vna_flags u16, vna_other u16, vna_name u32, vna_next u32}.
@@ -283,6 +319,7 @@ func (f *File) walkVer(vaddr, num uint64, fn func(uint64)) error {
 	if !ok {
 		return corrupt("DT_VERNEED %#x outside any PT_LOAD", vaddr)
 	}
+	budget := newAuxBudget("Vernaux", len(f.data))
 	steps := uint64(0)
 	for i := uint64(0); i < num; i++ {
 		if steps++; steps > uint64(len(f.data)) {
@@ -303,6 +340,9 @@ func (f *File) walkVer(vaddr, num uint64, fn func(uint64)) error {
 		for j := uint64(0); j < cnt; j++ {
 			if !inRange(ao, 16, uint64(len(f.data))) {
 				return corrupt("Vernaux outside file")
+			}
+			if err := budget.visit(); err != nil {
+				return err
 			}
 			if f.readSpan != nil {
 				f.readSpan(ao, 16)
@@ -331,6 +371,7 @@ func (f *File) walkDef(vaddr, num uint64, fn func(uint64)) error {
 	if !ok {
 		return corrupt("DT_VERDEF %#x outside any PT_LOAD", vaddr)
 	}
+	budget := newAuxBudget("Verdaux", len(f.data))
 	for i := uint64(0); i < num; i++ {
 		if !inRange(off, 20, uint64(len(f.data))) {
 			return corrupt("Verdef outside file")
@@ -345,6 +386,9 @@ func (f *File) walkDef(vaddr, num uint64, fn func(uint64)) error {
 		for j := uint64(0); j < cnt; j++ {
 			if !inRange(ao, 8, uint64(len(f.data))) {
 				return corrupt("Verdaux outside file")
+			}
+			if err := budget.visit(); err != nil {
+				return err
 			}
 			if f.readSpan != nil {
 				f.readSpan(ao, 8)
@@ -365,6 +409,14 @@ func (f *File) walkDef(vaddr, num uint64, fn func(uint64)) error {
 	return nil
 }
 
+// markRead tells buildRefIndex that the bytes [off, off+n) were read, when it
+// is listening.
+func (f *File) markRead(off, n uint64) {
+	if f.readSpan != nil {
+		f.readSpan(off, n)
+	}
+}
+
 // symCount sizes .dynsym: DT_HASH's nchain, else DT_GNU_HASH's highest chain,
 // else the gap up to .dynstr when that follows the table.
 func (f *File) symCount(symVaddr uint64) (uint64, error) {
@@ -377,6 +429,7 @@ func (f *File) symCount(symVaddr uint64) (uint64, error) {
 		if !ok {
 			return 0, corrupt("DT_HASH outside file")
 		}
+		f.markRead(off+4, 4)
 		return uint64(n), nil
 	}
 	if h, ok := f.dynVal(dtGnuHash); ok {
@@ -393,12 +446,14 @@ func (f *File) symCount(symVaddr uint64) (uint64, error) {
 		w := uint64(f.Class / 8)
 		buckets := off + 16 + uint64(bloom)*w
 		chains := buckets + uint64(nb)*4
+		f.markRead(off, 12)
 		var maxSym uint32
 		for i := uint64(0); i < uint64(nb); i++ {
 			b, ok := f.u32(buckets + i*4)
 			if !ok {
 				return 0, corrupt("DT_GNU_HASH buckets outside file")
 			}
+			f.markRead(buckets+i*4, 4)
 			maxSym = max(maxSym, b)
 		}
 		if maxSym < symoff {
@@ -410,6 +465,7 @@ func (f *File) symCount(symVaddr uint64) (uint64, error) {
 			if !ok {
 				return 0, corrupt("DT_GNU_HASH chain outside file")
 			}
+			f.markRead(chains+(idx-uint64(symoff))*4, 4)
 			idx++
 			if c&1 == 1 {
 				return idx, nil

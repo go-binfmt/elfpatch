@@ -90,7 +90,17 @@ func neededFile(m int, name string, extra ...dynEnt) *File {
 		str = append(str, 0)
 	}
 	dyn = append(dyn, extra...)
-	return &File{data: str, hasStr: true, strOff: 0, strLen: uint64(len(str)), dyn: dyn, allowed: nil}
+	return detach(&File{data: str, hasStr: true, strOff: 0, strLen: uint64(len(str)), dyn: dyn, allowed: nil})
+}
+
+// detach places the dynamic entries of a literal File past the end of its data:
+// ReplaceNeeded refuses an in-place write over bytes it read, and a literal's
+// entries, which have no real position, would otherwise all sit at offset 0.
+func detach(f *File) *File {
+	for i := range f.dyn {
+		f.dyn[i].off = uint64(len(f.data)) + 16*uint64(i)
+	}
+	return f
 }
 
 func cloneFile(f *File) *File {
@@ -163,6 +173,7 @@ func TestReplaceNeededMatchesPerMatchVersion(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
+			detach(c.f)
 			g := cloneFile(c.f)
 			wantCs, wantErr := oldReplaceNeeded(g, c.old, c.new)
 			gotCs, gotErr := c.f.ReplaceNeeded(c.old, c.new)
