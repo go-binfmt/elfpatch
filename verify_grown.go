@@ -125,6 +125,8 @@ func (l *layout) cstrAt(sec shdr, o uint64) (at, n uint64, ok bool) {
 	return sec.off + o, uint64(i), true
 }
 
+// cstr is cstrAt with one copy of the string; the missing-NUL refusal lives in
+// cstrAt.
 func (l *layout) cstr(sec shdr, o uint64) (string, bool) {
 	at, n, ok := l.cstrAt(sec, o)
 	if !ok {
