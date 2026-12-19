@@ -462,12 +462,9 @@ func writeThrough(dest string, out []byte) error {
 	}
 	// The node may have been replaced by a regular file between the stat and
 	// the open: refuse to truncate-write a file the rename was meant to replace.
-	if st, err := fh.Stat(); err != nil || st.Mode().IsRegular() {
+	if st, err := fh.Stat(); err == nil && st.Mode().IsRegular() {
 		fh.Close()
-		if err == nil {
-			err = errors.New("is now a regular file")
-		}
-		return fmt.Errorf("elfpatch: %s: %w", dest, err)
+		return fmt.Errorf("elfpatch: %s: %w", dest, errors.New("is now a regular file"))
 	}
 	// Write returns a non-nil error whenever it writes fewer bytes than asked.
 	if n, err := fh.Write(out); err != nil {

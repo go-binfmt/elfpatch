@@ -133,10 +133,15 @@ func TestOutputToAFifoFailures(t *testing.T) {
 		src, fifo, dir := setup(t)
 		real := openOutput
 		t.Cleanup(func() { openOutput = real })
-		openOutput = func(string) (*os.File, error) { return os.OpenFile(src, os.O_RDONLY, 0) }
+		plain := filepath.Join(dir, "plain")
+		openOutput = func(string) (*os.File, error) { return os.OpenFile(plain, os.O_WRONLY|os.O_CREATE, 0o600) }
 		if _, err := Patch(src, Options{Output: fifo}, edit); err == nil {
 			t.Fatal("a regular file was written through")
 		}
+		if st, err := os.Stat(plain); err != nil || st.Size() != 0 {
+			t.Fatalf("the regular file was written: %v, %v", st, err)
+		}
+		os.Remove(plain)
 		intact(t, fifo, dir)
 	})
 	t.Run("reader leaves", func(t *testing.T) {
