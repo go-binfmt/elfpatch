@@ -6,14 +6,17 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime/debug"
 	"strings"
 
 	"github.com/go-binfmt/elfpatch"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // Version may be set with -ldflags "-X main.Version=..."; otherwise the module
@@ -37,6 +40,9 @@ func version() string {
 var osExit = os.Exit
 
 const sep = "\x1f"
+
+// errNoDynamic is patchelf's message for a file with no .dynamic.
+var errNoDynamic = errors.New("no .dynamic: the input file is most likely statically linked")
 
 func main() {
 	cmd := RootCmd()
@@ -62,6 +68,101 @@ type opts struct {
 	output                             string
 	version                            bool
 	unsupported                        map[string]*string
+	// --debug is accepted and has no effect; --no-sort and
+	// --no-clobber-old-sections only matter to a file that grows (see edit).
+	debug, noSort, noClobber bool
+}
+
+// maxArgFile bounds an @FILE argument. The point of @FILE is a value too long
+// for the command line (a few hundred KiB at most: ARG_MAX), and the value ends
+// up in a section of the output, so 4 MiB is far above any real search path
+// and keeps a hostile @/dev/zero-sized file from being read into memory.
+const maxArgFile = 4 << 20
+
+// resolveArg is patchelf's resolveArgument (patchelf.cc 3065-3072): an argument
+// that starts with '@' is replaced by the raw bytes of the named file, with no
+// trimming (a trailing newline is part of the value). Unlike patchelf it refuses
+// what cannot be a sane value: a file that is not a regular one (a directory, a
+// pipe, which patchelf reads as empty), one larger than maxArgFile, and one
+// holding a NUL byte (patchelf would truncate the value at it).
+func resolveArg(flag, v string) (string, error) {
+	name, ok := strings.CutPrefix(v, "@")
+	if !ok {
+		return v, nil
+	}
+	// Judge the kind BEFORE opening, as openRegular does: opening a FIFO with
+	// no writer blocks forever.
+	st, err := os.Stat(name)
+	if err != nil {
+		return "", fmt.Errorf("--%s: reading argument file: %w", flag, err)
+	}
+	if !st.Mode().IsRegular() {
+		return "", fmt.Errorf("--%s: argument file %s is not a regular file", flag, name)
+	}
+	data, err := readLimited(name)
+	if err != nil {
+		return "", fmt.Errorf("--%s: reading argument file: %w", flag, err)
+	}
+	if len(data) > maxArgFile {
+		return "", fmt.Errorf("--%s: argument file %s is larger than %d bytes", flag, name, maxArgFile)
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return "", fmt.Errorf("--%s: argument file %s contains a NUL byte", flag, name)
+	}
+	return string(data), nil
+}
+
+// readLimited reads at most maxArgFile+1 bytes of name, so the caller can tell
+// a file over the bound without reading the rest.
+func readLimited(name string) ([]byte, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxArgFile+1))
+}
+
+// resolveArgs applies resolveArg to every option patchelf applies it to:
+// --set-interpreter, --set-soname, --set-rpath, --add-rpath, --add-needed,
+// --remove-needed and --output (--set-os-abi and --clear-symbol-version are
+// refused as unsupported). Not --replace-needed, --allowed-rpath-prefixes,
+// --page-size or a file name, which patchelf takes literally.
+func resolveArgs(fl *pflag.FlagSet, o *opts) error {
+	for _, s := range []struct {
+		name    string
+		changed bool
+		p       *string
+	}{
+		// --interpreter stores into the same field: resolve it once.
+		{"set-interpreter", fl.Changed("set-interpreter") || fl.Changed("interpreter"), &o.setInterp},
+		{"set-soname", fl.Changed("set-soname"), &o.setSoname},
+		{"set-rpath", fl.Changed("set-rpath"), &o.setRpath},
+		{"add-rpath", fl.Changed("add-rpath"), &o.addRpath},
+		{"output", fl.Changed("output"), &o.output},
+	} {
+		if !s.changed {
+			continue
+		}
+		v, err := resolveArg(s.name, *s.p)
+		if err != nil {
+			return err
+		}
+		*s.p = v
+	}
+	for _, l := range []struct {
+		name string
+		p    *[]string
+	}{{"add-needed", &o.addNeeded}, {"remove-needed", &o.removeNeeded}} {
+		for i, v := range *l.p {
+			r, err := resolveArg(l.name, v)
+			if err != nil {
+				return err
+			}
+			(*l.p)[i] = r
+		}
+	}
+	return nil
 }
 
 // unsupportedFlags are patchelf operations elfpatch does not implement; they
@@ -93,6 +194,7 @@ func RootCmd() *cobra.Command {
 	}
 	fl := cmd.Flags()
 	fl.StringVar(&o.setInterp, "set-interpreter", "", "set PT_INTERP (in place when it fits, else the file grows)")
+	fl.StringVar(&o.setInterp, "interpreter", "", "alias of --set-interpreter, as in patchelf")
 	fl.BoolVar(&o.printInterp, "print-interpreter", false, "print PT_INTERP")
 	fl.StringVar(&o.setRpath, "set-rpath", "", "set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none")
 	fl.StringVar(&o.addRpath, "add-rpath", "", "append DIRS to the search path (adds a DT_RUNPATH when there is none)")
@@ -110,6 +212,9 @@ func RootCmd() *cobra.Command {
 	fl.StringArrayVar(&o.replaceNeeded, "replace-needed", nil, "LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)")
 	fl.BoolVar(&o.dryRun, "dry-run", false, "print the changes, verify them, write nothing")
 	fl.StringVar(&o.output, "output", "", "write the result here instead of replacing FILE")
+	fl.BoolVar(&o.debug, "debug", false, "accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)")
+	fl.BoolVar(&o.noSort, "no-sort", false, "accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)")
+	fl.BoolVar(&o.noClobber, "no-clobber-old-sections", false, "accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)")
 	fl.BoolVar(&o.version, "version", false, "print the version")
 	fl.BoolP("help", "h", false, "help")
 	for _, n := range unsupportedFlags {
@@ -141,12 +246,23 @@ func run(cmd *cobra.Command, o *opts, files []string) error {
 		return nil
 	}
 	fl := cmd.Flags()
-	o.setInterpSet, o.setRpathSet = fl.Changed("set-interpreter"), fl.Changed("set-rpath")
+	o.setInterpSet, o.setRpathSet = fl.Changed("set-interpreter") || fl.Changed("interpreter"), fl.Changed("set-rpath")
 	o.setSonameSet, o.addRpathSet = fl.Changed("set-soname"), fl.Changed("add-rpath")
 	for _, n := range unsupportedFlags {
 		if fl.Changed(n) {
 			return fmt.Errorf("--%s is not supported by elfpatch (see README)", n)
 		}
+	}
+	if err := resolveArgs(fl, o); err != nil {
+		return err
+	}
+	// patchelf only sets the interpreter when the value is not empty
+	// (patchelf.cc 2999): `--set-interpreter ""`, or an empty @FILE, is a no-op.
+	// Like an empty --output, it still opens and parses each FILE (a missing or
+	// non-ELF one is an error), it just changes nothing.
+	openOnly := (o.setInterpSet && o.setInterp == "") || (fl.Changed("output") && o.output == "")
+	if o.setInterp == "" {
+		o.setInterpSet = false
 	}
 	if o.setRpathSet && o.addRpathSet {
 		return errors.New("--set-rpath option not allowed with --add-rpath") // patchelf's own message
@@ -162,21 +278,30 @@ func run(cmd *cobra.Command, o *opts, files []string) error {
 	if o.output != "" && len(files) != 1 {
 		return errors.New("--output needs exactly one FILE")
 	}
+	// --output is itself an operation: patchelf writes the file whatever the
+	// edits changed (alwaysWrite), so it makes edit() run even with none.
 	edits := o.setInterpSet || o.setRpathSet || o.addRpathSet || o.setSonameSet || o.removeRpath || o.shrink ||
-		len(o.removeNeeded) > 0 || len(o.replaceNeeded) > 0 || len(o.addNeeded) > 0
-	if !edits && !o.printInterp && !o.printRpath && !o.printNeed && !o.printSoname {
+		len(o.removeNeeded) > 0 || len(o.replaceNeeded) > 0 || len(o.addNeeded) > 0 || o.output != ""
+	if !edits && !openOnly && !o.printInterp && !o.printRpath && !o.printNeed && !o.printSoname {
 		return errors.New("nothing to do (try --help)")
 	}
 	for _, file := range files {
-		if err := one(cmd, o, file, edits); err != nil {
+		if err := one(cmd, o, file, edits, openOnly); err != nil {
 			return fmt.Errorf("%s: %w", file, err)
 		}
 	}
 	return nil
 }
 
-func one(cmd *cobra.Command, o *opts, file string, edits bool) error {
+func one(cmd *cobra.Command, o *opts, file string, edits, openOnly bool) error {
 	out := cmd.OutOrStdout()
+	if openOnly && !edits && !o.printInterp && !o.printRpath && !o.printNeed && !o.printSoname {
+		f, err := elfpatch.Open(file)
+		if err != nil {
+			return err
+		}
+		return f.Close()
+	}
 	if o.printInterp || o.printRpath || o.printNeed || o.printSoname {
 		f, err := elfpatch.Open(file)
 		if err != nil {
@@ -192,6 +317,13 @@ func one(cmd *cobra.Command, o *opts, file string, edits bool) error {
 				return elfpatch.ErrNoInterp
 			}
 			fmt.Fprintln(out, s)
+		}
+		// patchelf exits 1 when asked for the search path, the needed
+		// libraries or (of a shared object) the soname of a file with no
+		// .dynamic: a script tells a static executable from a dynamic one by
+		// that status (patchelf.cc, getSectionHeader(".dynamic")).
+		if !f.HasDynamic() && (o.printRpath || o.printNeed || (o.printSoname && f.Type == 3)) {
+			return errNoDynamic
 		}
 		if o.printSoname && f.Type == 3 { // patchelf: only shared objects (ET_DYN) have a soname to print
 			s, ok, err := f.Soname()
@@ -273,6 +405,13 @@ func edit(cmd *cobra.Command, o *opts, file string) error {
 			if err := add(f.AddNeeded(o.addNeeded...)); err != nil {
 				return nil, err
 			}
+		}
+		if f.Grown() && (o.noSort || o.noClobber) {
+			flag := "--no-sort"
+			if !o.noSort {
+				flag = "--no-clobber-old-sections"
+			}
+			return nil, fmt.Errorf("%s changes the layout patchelf gives a file that grows, elfpatch does not implement it, and this edit needs the file to grow (nothing written)", flag)
 		}
 		return all, nil
 	})
