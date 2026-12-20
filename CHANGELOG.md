@@ -1,5 +1,6 @@
 # Changelog
 
+<<<<<<< HEAD
 ## Unreleased (planned v0.11.0)
 
 - Bounds the work a hostile ELF file can cause, in the post-write verification
@@ -17,6 +18,15 @@
   `syncSeg` charges its program-header scan. The budget is taken at the start
   of the transaction of each public edit (`begin`); a rolled back edit leaves
   the `File` as it was, budget included.
+
+## v0.10.1
+
+- A growth keeps the PT_LOAD entries in ascending p_vaddr order, as the ELF
+  gABI requires. patchelf sorts the whole table by p_paddr, which gives the same
+  order wherever p_paddr and p_vaddr agree; on a file where they disagree (also
+  where p_paddr is p_vaddr plus a constant positive offset) elfpatch now orders
+  the PT_LOAD entries by p_vaddr. The post-write verification also refuses a
+  table whose PT_LOAD entries are out of order.
 
 ## v0.10.0
 

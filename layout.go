@@ -569,8 +569,31 @@ func (l *layout) checkOff(off, size uint64) {
 	}
 }
 
-// sortPhdrs: the PHDR first, then everything by p_paddr, stable.
+// sortPhdrs: the PHDR first, then everything by p_paddr, stable (patchelf
+// 0.19.3, CompPhdr in patchelf.h). One departure: the slots the PT_LOADs take
+// in that order are refilled with the PT_LOADs in ascending p_vaddr, stable. The
+// ELF gABI requires PT_LOAD entries in ascending p_vaddr and Linux maps them in
+// table order, so a file whose load addresses (p_paddr) do not follow its run
+// addresses would otherwise come out unloadable (this includes a constant
+// positive offset of p_paddr over p_vaddr, which also triggered it). Where p_paddr and p_vaddr
+// agree on the order, which is every ordinary file, the result is patchelf's.
 func (l *layout) sortPhdrs() {
+	l.sortPhdrsByPaddr()
+	var slots []int
+	var loads []phdr
+	for i, p := range l.ph {
+		if p.typ == ptLoad {
+			slots = append(slots, i)
+			loads = append(loads, p)
+		}
+	}
+	slices.SortStableFunc(loads, func(x, y phdr) int { return cmp.Compare(x.vaddr, y.vaddr) })
+	for k, i := range slots {
+		l.ph[i] = loads[k]
+	}
+}
+
+func (l *layout) sortPhdrsByPaddr() {
 	less := func(x, y phdr) bool {
 		if y.typ == ptPhdr {
 			return false
