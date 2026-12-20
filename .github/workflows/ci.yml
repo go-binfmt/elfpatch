@@ -29,6 +29,15 @@ jobs:
         run: go test -race -count=1 -v -run 'Differential' ./...
       - name: test everything else
         run: go test -race -count=1 ./...
+      # zz_hamadryad_prebuilt_test.go carries the hamadryad build tag, so no
+      # other step compiles it: a command tree changed without regenerating the
+      # prebuilt table (hamadryad gen cmd/elfpatch) fails here.
+      # gotest fails when the -run pattern matches no test, so deleting the
+      # generated test cannot turn this step into "no tests to run" and a pass.
+      - name: prebuilt command table is current
+        run: |
+          go install github.com/go-fleettools/fleettools/cmd/gotest@v0.242.0
+          "$(go env GOPATH)/bin/gotest" ./cmd/elfpatch -tags hamadryad -run 'TestHamadryadPrebuilt' -count=1
 
   # The layout engine is a port of patchelf 0.19.3. Against that release built
   # from its tag, the growth cases must agree on more than the semantic fields:
