@@ -212,9 +212,18 @@ func TestFileChargesRefuseWhenTheBudgetIsSpent(t *testing.T) {
 	t.Run("removal of nothing costs nothing", func(t *testing.T) {
 		f := open(t)
 		f.bud = &refBudget{left: 0, max: 0}
-		if err := f.removeDyns(nil); err != nil {
-			t.Fatalf("removeDyns(nil) on a spent budget: %v", err)
-		}
+		// Without its guard the empty removal indexes drop[0]: say so as an
+		// assertion, not as a crash.
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("removeDyns(nil) panicked: %v", r)
+				}
+			}()
+			if err := f.removeDyns(nil); err != nil {
+				t.Errorf("removeDyns(nil) on a spent budget: %v", err)
+			}
+		}()
 		// no match: the names are read (11 units) and nothing is removed, so the
 		// removal's own charge is never asked for.
 		f.bud = &refBudget{left: 20, max: 20}
