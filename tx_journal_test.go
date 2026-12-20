@@ -172,6 +172,34 @@ func TestRemoveManyRefusesAnUnreadableNameAndWritesNothingWithoutMatch(t *testin
 			t.Errorf("tag %d: an unreadable name gave %v, %v (bytes kept %v)", tag, cs, err, bytes.Equal(f.data, before))
 		}
 	}
+	// A table that cannot be read back after the compaction (the string table's
+	// size broken in the bytes after the parse) is refused and rolled back.
+	for _, tag := range []int64{dtNeeded, dtRunpath} {
+		f, err := Parse(bytes.Clone(img))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range f.dyn {
+			if e.tag == dtStrsz {
+				v := f.data[e.off+f.entSize/2 : e.off+f.entSize]
+				if f.Class == 32 {
+					f.Order.PutUint32(v, 0xffffffff)
+				} else {
+					f.Order.PutUint64(v, 1<<62)
+				}
+			}
+		}
+		before := bytes.Clone(f.data)
+		var cs []Change
+		if tag == dtNeeded {
+			cs, err = f.RemoveNeeded("liba.so.1")
+		} else {
+			cs, err = f.RemoveRpath()
+		}
+		if err == nil || cs != nil || !bytes.Equal(f.data, before) {
+			t.Errorf("tag %d: an unreadable table after the removal gave %v, %v (bytes kept %v)", tag, cs, err, bytes.Equal(f.data, before))
+		}
+	}
 	f, _ := Parse(bytes.Clone(img))
 	writes := 0
 	afterWrite = func() { writes++ }
@@ -179,6 +207,18 @@ func TestRemoveManyRefusesAnUnreadableNameAndWritesNothingWithoutMatch(t *testin
 	cs, err := f.RemoveNeeded("libnone.so")
 	if err != nil || len(cs) != 0 || writes != 0 || f.touched&tNeeded != 0 || !bytes.Equal(f.data, img) {
 		t.Errorf("no match: %v %v, %d writes, touched %v", cs, err, writes, f.touched)
+	}
+}
+
+// With no transaction open the journal keeps nothing, and does not fail.
+func TestJournalOutsideATransactionKeepsNothing(t *testing.T) {
+	f := &File{data: make([]byte, 32)}
+	total := 0
+	journalBytes = func(n int) { total += n }
+	defer func() { journalBytes = nil }()
+	f.journal(4, 8)
+	if f.tx != nil || total != 0 {
+		t.Fatalf("no transaction open, yet tx %v and %d bytes journaled", f.tx, total)
 	}
 }
 
