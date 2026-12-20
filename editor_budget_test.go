@@ -77,6 +77,9 @@ func TestFixDynamicRepeatedTagIsOneScan(t *testing.T) {
 	_, err := SetRpath(p, "/"+strings.Repeat("z", 300), false, Options{})
 	d := time.Since(start)
 	t.Logf("SetRpath over 20000 repeated tags and 32000 headers: %v, err %v", d, err)
+	if err != nil {
+		t.Fatalf("the repeated tag was refused: %v", err)
+	}
 	if d > 5*time.Second {
 		t.Fatalf("took %v: the lookup is made per entry", d)
 	}

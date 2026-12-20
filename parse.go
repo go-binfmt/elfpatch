@@ -383,16 +383,16 @@ func (f *File) strAt(o uint64) (string, error) {
 	}
 	b := f.data[f.strOff+o : f.strOff+f.strLen]
 	i := bytes.IndexByte(b, 0)
-	if i < 0 {
-		if err := f.charge(uint64(len(b))); err != nil {
+	if i >= 0 {
+		if err := f.charge(uint64(i) + 1); err != nil {
 			return "", err
 		}
-		return "", corrupt("unterminated string at .dynstr+%d", o)
+		return string(b[:i]), nil
 	}
-	if err := f.charge(uint64(i) + 1); err != nil {
+	if err := f.charge(uint64(len(b))); err != nil {
 		return "", err
 	}
-	return string(b[:i]), nil
+	return "", corrupt("unterminated string at .dynstr+%d", o)
 }
 
 // charge spends n units of the budget of this File (newRefBudget of its size,
