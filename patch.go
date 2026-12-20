@@ -418,7 +418,7 @@ func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os
 	// A write-through keeps the private mode of the temp file: it is removed at
 	// the end, and the target's own mode is never changed.
 	if !through {
-		if err := tmp.Chmod(mode & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)); err != nil {
+		if err := chmodTemp(tmp, mode&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky)); err != nil {
 			return err
 		}
 	}
@@ -477,6 +477,10 @@ func writeThrough(dest string, out []byte) error {
 	}
 	return closeOutput(fh)
 }
+
+// chmodTemp gives the temp file the mode of the input; a variable so a test can
+// make it fail, which a plain file never does.
+var chmodTemp = func(f *os.File, m os.FileMode) error { return f.Chmod(m) }
 
 // openOutput opens the target of a write-through; a variable so a test can make
 // the open fail, which a permission mode does not when the suite runs as root.
