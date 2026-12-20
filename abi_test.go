@@ -74,8 +74,18 @@ func TestOSABI(t *testing.T) {
 	})
 }
 
+// failOnCrash turns a crash of the code under test into an ordinary test
+// failure, so a missing header guard is reported as an assertion and not as a
+// process that happened to die.
+func failOnCrash(t *testing.T) {
+	if r := recover(); r != nil {
+		t.Errorf("the code under test crashed: %v", r)
+	}
+}
+
 func TestExecStack(t *testing.T) {
 	eachClassOrder(t, func(t *testing.T, class int, be bool) {
+		defer failOnCrash(t)
 		for _, c := range []struct {
 			stack uint32
 			want  string
