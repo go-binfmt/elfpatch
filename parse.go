@@ -161,6 +161,13 @@ type File struct {
 	closer  func() error
 	touched touched
 
+	// What --set-os-abi and --set-execstack/--clear-execstack declared, for the
+	// verifier of a grown file (tOSABI, tStack): the EI_OSABI byte, the flags
+	// of PT_GNU_STACK, and whether that header was a spare PT_NULL.
+	osabi         byte
+	stackFlags    uint32
+	stackFromNull bool
+
 	// Growth bookkeeping (phase 2). grown is set once an edit rewrote the
 	// layout: data is then a new image, and the verifier judges it by
 	// structure instead of by declared byte ranges.
@@ -173,7 +180,7 @@ type File struct {
 
 type rng struct{ off, end uint64 }
 
-type touched uint8
+type touched uint16
 
 const (
 	tInterp touched = 1 << iota
@@ -181,6 +188,10 @@ const (
 	tSoname
 	tRpath
 	tRunpath
+	tFlags1 // --no-default-lib put a DT_FLAGS_1 entry in .dynamic
+	tDebug  // --add-debug-tag put a DT_DEBUG entry in .dynamic
+	tOSABI  // --set-os-abi changed e_ident[EI_OSABI]
+	tStack  // --set/--clear-execstack changed PT_GNU_STACK (maybe from a PT_NULL)
 )
 
 // Bytes returns the image (shared, not a copy).

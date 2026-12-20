@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -81,6 +82,15 @@ func (f *File) merged() []rng {
 //
 // Anything else is ErrVerify and nothing is written.
 func verify(orig, out []byte, f *File) error {
+	return verifyWith(orig, out, f, func(lo, hi uint64) (bool, error) {
+		return bytes.Equal(orig[lo:hi], out[lo:hi]), nil
+	})
+}
+
+// verifyWith is verify with the comparison of the bytes between the declared
+// ranges handed in: same reports whether the input and the output agree on
+// [lo, hi). Everything else is read from the two images, which are mapped.
+func verifyWith(orig, out []byte, f *File, same sameFunc) error {
 	if len(orig) != len(out) {
 		return fmt.Errorf("%w: length changed", ErrVerify)
 	}
@@ -97,15 +107,25 @@ func verify(orig, out []byte, f *File) error {
 		if r.end > uint64(len(orig)) || len(f.data) != len(orig) {
 			return fmt.Errorf("%w: declared range outside file", ErrVerify)
 		}
-		if r.off > pos && !bytes.Equal(orig[pos:r.off], out[pos:r.off]) {
-			return fmt.Errorf("%w: bytes changed outside the targeted field near offset %d", ErrVerify, pos)
+		if r.off > pos {
+			ok, err := same(pos, r.off)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("%w: bytes changed outside the targeted field near offset %d", ErrVerify, pos)
+			}
 		}
 		if !bytes.Equal(out[r.off:r.end], f.data[r.off:r.end]) {
 			return fmt.Errorf("%w: written bytes differ from the intended edit at offset %d", ErrVerify, r.off)
 		}
 		pos = r.end
 	}
-	if !bytes.Equal(orig[pos:], out[pos:]) {
+	ok, err := same(pos, uint64(len(orig)))
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return fmt.Errorf("%w: bytes changed outside the targeted field after offset %d", ErrVerify, pos)
 	}
 	if err := compareSnaps(o, g, f.touched); err != nil {
@@ -370,7 +390,23 @@ func writeGrown(dest string, mode os.FileMode, orig []byte, f *File, sync bool) 
 		}
 		return nil
 	}
-	return writeTemp(dest, mode, sync, len(f.data), fill, func(out []byte) error { return verifyGrown(orig, out, f) })
+	return writeTemp(dest, mode, sync, len(f.data), fill, grownCheck(orig, f))
+}
+
+// grownCheck judges a temp file holding a grown image: the file as it landed
+// must be the editor's image, byte for byte (read in chunks, not mapped), and
+// that image, which is then the file, must pass verifyGrown.
+func grownCheck(orig []byte, f *File) func(*os.File) error {
+	return func(tmp *os.File) error {
+		ok, err := fileEqualsBytes(tmp, f.data)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: written bytes differ from the editor's image", ErrVerify)
+		}
+		return verifyGrown(orig, f.data, f)
+	}
 }
 
 func writeVerified(dest string, src *os.File, size int, mode os.FileMode, orig []byte, f *File, sync bool) error {
@@ -385,14 +421,32 @@ func writeVerified(dest string, src *os.File, size int, mode os.FileMode, orig [
 		}
 		return nil
 	}
-	return writeTemp(dest, mode, sync, size, fill, func(out []byte) error { return verify(orig, out, f) })
+	return writeTemp(dest, mode, sync, size, fill, inPlaceCheck(src, orig, size, f))
 }
 
+// inPlaceCheck judges a temp file written in place: the output is mapped for
+// its structure (headers and tables, a few pages), and the bytes between the
+// declared ranges are compared with the input in chunks read from the two
+// files, so that every byte of the output outside the edits is read once.
+func inPlaceCheck(src io.ReaderAt, orig []byte, size int, f *File) func(*os.File) error {
+	return func(tmp *os.File) error {
+		out, unmap, err := mapFile(fileSrc(tmp), size, false)
+		if err != nil {
+			return err
+		}
+		defer unmap()
+		return verifyWith(orig, out, f, filesSame(src, tmp, size))
+	}
+}
+
+// statTemp reads the temp file's size; a variable so that a test can make it fail.
+var statTemp = (*os.File).Stat
+
 // writeTemp is the one atomic write: a temp file next to dest is filled, given
-// the original mode, mapped as it landed, judged by check (the file as written,
-// not as intended), and only then renamed over dest. On any failure nothing is
-// left behind.
-func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os.File) error, check func(out []byte) error) (err error) {
+// the original mode, judged by check (the file as written, not as intended:
+// check reads it back), and only then renamed over dest. The file must have
+// exactly size bytes. On any failure nothing is left behind.
+func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os.File) error, check func(tmp *os.File) error) (err error) {
 	// A target that is not a regular file is written through and never replaced,
 	// so its directory (/dev, a read-only directory) is not touched: the image
 	// is built and verified in a temp file of the temp directory instead.
@@ -415,26 +469,30 @@ func writeTemp(dest string, mode os.FileMode, sync bool, size int, fill func(*os
 	if err := fill(tmp); err != nil {
 		return err
 	}
-	if err := tmp.Chmod(mode & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)); err != nil {
-		return err
+	// A write-through keeps the private mode of the temp file: it is removed at
+	// the end, and the target's own mode is never changed.
+	if !through {
+		if err := chmodTemp(tmp, mode&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky)); err != nil {
+			return err
+		}
 	}
 	if sync {
 		if err := tmp.Sync(); err != nil {
 			return err
 		}
 	}
-	out, unmap, err := mapFile(fileSrc(tmp), size, false)
-	if err != nil {
+	if st, err := statTemp(tmp); err != nil {
 		return err
+	} else if st.Size() != int64(size) {
+		return fmt.Errorf("%w: %s has %d bytes, not %d", ErrVerify, name, st.Size(), size)
 	}
-	err = check(out)
+	err = check(tmp)
 	// An existing target that is not a regular file (a FIFO, a character device
 	// such as /dev/null) is written through, as patchelf's open(O_TRUNC) does,
 	// and never replaced by a rename, which would swap the node for a file.
 	if through && err == nil {
-		err = writeThrough(dest, out)
+		err = writeThrough(dest, tmp, size)
 	}
-	unmap()
 	if err != nil {
 		return err
 	}
@@ -455,7 +513,9 @@ func nonRegular(dest string) bool {
 }
 
 // writeThrough writes the verified image into an existing non-regular target.
-func writeThrough(dest string, out []byte) error {
+// The image is read back from tmp, which check has already judged, so no byte
+// reaches the node unverified.
+func writeThrough(dest string, tmp *os.File, size int) error {
 	fh, err := openOutput(dest)
 	if err != nil {
 		return err
@@ -467,12 +527,20 @@ func writeThrough(dest string, out []byte) error {
 		return fmt.Errorf("elfpatch: %s: %w", dest, errors.New("is now a regular file"))
 	}
 	// Write returns a non-nil error whenever it writes fewer bytes than asked.
-	if n, err := fh.Write(out); err != nil {
+	n, err := io.Copy(fh, io.NewSectionReader(tmp, 0, int64(size)))
+	if err == nil && n != int64(size) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
 		fh.Close()
-		return fmt.Errorf("elfpatch: writing %s: %d of %d bytes: %w", dest, n, len(out), err)
+		return fmt.Errorf("elfpatch: writing %s: %d of %d bytes: %w", dest, n, size, err)
 	}
 	return closeOutput(fh)
 }
+
+// chmodTemp gives the temp file the mode of the input; a variable so a test can
+// make it fail, which a plain file never does.
+var chmodTemp = func(f *os.File, m os.FileMode) error { return f.Chmod(m) }
 
 // openOutput opens the target of a write-through; a variable so a test can make
 // the open fail, which a permission mode does not when the suite runs as root.
