@@ -63,6 +63,13 @@ func (f *File) begin() func(*error) {
 	}
 }
 
+// atomic runs edit as one transaction. It is for an edit that refuses some
+// requests before it writes: those return without paying for the transaction.
+func (f *File) atomic(edit func() ([]Change, error)) (cs []Change, err error) {
+	defer f.begin()(&err)
+	return edit()
+}
+
 // rollback undoes the transaction t.
 func (f *File) rollback(t *txState) {
 	for i := len(t.undo) - 1; i >= 0; i-- {
