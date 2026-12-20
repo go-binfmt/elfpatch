@@ -59,9 +59,15 @@ func TestHostileBombChild(t *testing.T) {
 	if os.Getenv(bombChildEnv) == "" {
 		t.Skip("run by TestHostileBombsAreRefusedUnderLimits")
 	}
-	lim := vmSize(t) + 384<<20
-	if err := syscall.Setrlimit(syscall.RLIMIT_AS, &syscall.Rlimit{Cur: lim, Max: lim}); err != nil {
-		t.Skipf("cannot set RLIMIT_AS: %v", err)
+	// The race detector maps its shadow memory on demand, a multiple of what
+	// the program touches: under it the address space limit would measure the
+	// detector, not the verifier. GOMEMLIMIT and the allocation bound below
+	// still hold.
+	if !raceEnabled {
+		lim := vmSize(t) + 384<<20
+		if err := syscall.Setrlimit(syscall.RLIMIT_AS, &syscall.Rlimit{Cur: lim, Max: lim}); err != nil {
+			t.Skipf("cannot set RLIMIT_AS: %v", err)
+		}
 	}
 	for _, c := range hostileCases {
 		img := hostileELF(c.kind, c.n, c.k)
