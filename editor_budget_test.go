@@ -209,6 +209,39 @@ func TestFileChargesRefuseWhenTheBudgetIsSpent(t *testing.T) {
 		f.bud = spent()
 		wantMsg(t, f.removeDyns([]int{0}), ErrCorrupt, "budget")
 	})
+	t.Run("removal of nothing costs nothing", func(t *testing.T) {
+		f := open(t)
+		f.bud = &refBudget{left: 0, max: 0}
+		if err := f.removeDyns(nil); err != nil {
+			t.Fatalf("removeDyns(nil) on a spent budget: %v", err)
+		}
+		// no match: the names are read (11 units) and nothing is removed, so the
+		// removal's own charge is never asked for.
+		f.bud = &refBudget{left: 20, max: 20}
+		cs, err := f.RemoveNeeded("libnone.so")
+		if err != nil || len(cs) != 0 || f.touched&tNeeded != 0 {
+			t.Fatalf("RemoveNeeded of a missing name: %v, %v, touched %v", cs, err, f.touched)
+		}
+	})
+	t.Run("RemoveRpath refuses when the compaction is not paid", func(t *testing.T) {
+		f := open(t)
+		// the path is read (3 units); one compaction costs at least two entries.
+		f.bud = &refBudget{left: 20, max: 20}
+		_, err := f.RemoveRpath()
+		wantMsg(t, err, ErrCorrupt, "budget")
+		if f.touched != 0 {
+			t.Fatalf("a refused removal marked the file touched: %v", f.touched)
+		}
+	})
+	t.Run("RemoveNeeded refuses when the compaction is not paid", func(t *testing.T) {
+		f := open(t)
+		f.bud = &refBudget{left: 20, max: 20}
+		_, err := f.RemoveNeeded("libc.so.6")
+		wantMsg(t, err, ErrCorrupt, "budget")
+		if f.touched != 0 {
+			t.Fatalf("a refused removal marked the file touched: %v", f.touched)
+		}
+	})
 	t.Run("rpath probes", func(t *testing.T) {
 		f := open(t)
 		// enough for reading the path and the names (a dozen units), less than
