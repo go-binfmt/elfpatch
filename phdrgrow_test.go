@@ -17,6 +17,7 @@ import (
 // patchelf does (modifyExecstack ends in rewriteSections(true)).
 func TestExecStackGrowsTheProgramHeaders(t *testing.T) {
 	eachClassOrder(t, func(t *testing.T, class int, be bool) {
+		defer failOnCrash(t)
 		for _, exec := range []bool{false, true} {
 			for _, set := range []bool{false, true} {
 				s := abiSpec(class, be)
