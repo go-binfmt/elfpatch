@@ -199,3 +199,84 @@ func TestVerifierStillChecksAnUnmappedSegment(t *testing.T) {
 		}
 	}
 }
+
+// Every ordered pair of edits that may touch the program headers verifies, over
+// an input with several PT_NULL entries of distinct content (which a growth
+// reorders by p_paddr) and with or without an interpreter: --set-execstack
+// takes a PT_NULL of the table as it is at that moment, whichever edit ran first.
+func TestVerifierEditPairsOverSeveralNullEntries(t *testing.T) {
+	long := "lib" + strings.Repeat("long", 60) + ".so.12"
+	edits := []struct {
+		name string
+		do   func(*File) error
+	}{
+		{"needed", func(f *File) error { _, err := f.AddNeeded("libwithaverylongname.so.12"); return err }},
+		{"soname", func(f *File) error { _, err := f.SetSoname(long); return err }},
+		{"rpath", func(f *File) error { _, err := f.AddRpath("/a/rather/long/run/path/to/libs", false); return err }},
+		{"stack", func(f *File) error { _, err := f.SetExecStack(true); return err }},
+		{"interp", func(f *File) error {
+			_, err := f.SetInterpreter("/a/much/longer/interpreter/ld-linux-x86-64.so.2")
+			return err
+		}},
+	}
+	checked := 0
+	for _, class := range []int{32, 64} {
+		for _, be := range []bool{false, true} {
+			for _, exec := range []bool{false, true} {
+				for _, more := range []int{1, 3} {
+					for _, interp := range []string{"", "/lib/ld.so.1"} {
+						for _, e1 := range edits {
+							for _, e2 := range edits {
+								if interp == "" && (e1.name == "interp" || e2.name == "interp") || e1.name == e2.name {
+									continue
+								}
+								img := elfgen.BuildLayout(elfgen.LSpec{Class: class, BigEndian: be, Exec: exec, Interp: interp,
+									Needed: []string{"libm.so.6"}, Soname: "libx.so.1", NullPhdr: true, MoreNull: more})
+								f := mustParse(t, slices.Clone(img))
+								id := fmt.Sprintf("%s then %s class %d be %v exec %v more %d interp %q", e1.name, e2.name, class, be, exec, more, interp)
+								if err := e1.do(f); err != nil {
+									continue // refused for lack of room: nothing to verify
+								}
+								if err := e2.do(f); err != nil {
+									continue
+								}
+								if err := verifyGrown(img, f.data, f); err != nil {
+									t.Errorf("%s: %v", id, err)
+								}
+								checked++
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if checked < 200 {
+		t.Fatalf("only %d pairs were checked", checked)
+	}
+}
+
+// A segment type that occurs several times is compared as a multiset whatever
+// the type: three entries of an unknown type in descending p_paddr are reordered
+// by a growth, and verify. The same holds for the types whose address and size
+// may move (PT_GNU_PROPERTY).
+func TestVerifierRepeatedSegmentType(t *testing.T) {
+	for _, typ := range []uint32{0x60001234, 0x70000001, 0x6474e553} {
+		for _, class := range []int{32, 64} {
+			for _, be := range []bool{false, true} {
+				img := elfgen.BuildLayout(elfgen.LSpec{Class: class, BigEndian: be, Interp: "/lib/ld.so.1",
+					Needed: []string{"libm.so.6"}, Soname: "libx.so.1", Repeat: 3, RepeatType: typ})
+				f := mustParse(t, slices.Clone(img))
+				if _, err := f.AddNeeded("libwithaverylongname.so.12"); err != nil {
+					t.Fatal(err)
+				}
+				if !f.grown {
+					t.Fatalf("type %#x: the edit did not grow the file", typ)
+				}
+				if err := verifyGrown(img, f.data, f); err != nil {
+					t.Errorf("type %#x class %d be %v: %v", typ, class, be, err)
+				}
+			}
+		}
+	}
+}

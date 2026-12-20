@@ -34,6 +34,11 @@ type LSpec struct {
 	// MoreNull is the number of further PT_NULL entries after NullPhdr's, each
 	// with other content and a lower p_paddr than the one before.
 	MoreNull int
+	// Repeat is the number of entries of the segment type RepeatType (an unknown
+	// one, no file content), each with other content and a lower p_paddr than
+	// the one before.
+	Repeat     int
+	RepeatType uint32
 	// FreeDyn is the number of spare DT_NULL entries (default 2).
 	FreeDyn int
 	// Mips adds what a MIPS link carries in .dynamic: a .MIPS.xhash section
@@ -153,6 +158,7 @@ func BuildLayout(s LSpec) []byte {
 	if s.NullPhdr {
 		nph += 1 + s.MoreNull
 	}
+	nph += s.Repeat
 	if s.Mips && s.Class == 32 {
 		nph++ // PT_MIPS_REGINFO
 	}
@@ -361,6 +367,9 @@ func BuildLayout(s LSpec) []byte {
 			// sorting the table by p_paddr reorders them.
 			ph(0, 0x25A5A5A5+uint32(i), 1<<30-i*0x1000, 1<<29-i, 1<<29+3*i, 1<<29+i)
 		}
+	}
+	for i := 0; i < s.Repeat; i++ {
+		ph(s.RepeatType, 4+uint32(i%2), 0x300-i*0x40, 0, 8+i, 4<<i)
 	}
 	if s.Stack != 0 {
 		ph(0x6474e551, s.Stack, 0, 0, 0, 16) // PT_GNU_STACK

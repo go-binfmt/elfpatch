@@ -167,6 +167,7 @@ type File struct {
 	osabi         byte
 	stackFlags    uint32
 	stackFromNull bool
+	stackTaken    phdr // the PT_NULL entry that became PT_GNU_STACK, as it was (stackFromNull)
 
 	// Growth bookkeeping (phase 2). grown is set once an edit rewrote the
 	// layout: data is then a new image, and the verifier judges it by

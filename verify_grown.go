@@ -683,7 +683,15 @@ func checkSegments(a, b *layout, f *File) {
 	if f.touched&tStack != 0 {
 		if f.stackFromNull {
 			// SetExecStack declares this only after taking a PT_NULL of the input
-			ka[ptNull] = ka[ptNull][min(1, len(ka[ptNull])):]
+			// (by value: a growth before it reordered the table by p_paddr, so
+			// the entry taken is not the first one of the input)
+			t := f.stackTaken
+			same := func(x phdr) bool {
+				return x.flags == t.flags && x.align == t.align && x.vaddr == t.vaddr && x.memsz == t.memsz && x.filesz == t.filesz
+			}
+			if i := slices.IndexFunc(ka[ptNull], same); i >= 0 {
+				ka[ptNull] = slices.Delete(slices.Clone(ka[ptNull]), i, i+1)
+			}
 			if len(ka[ptNull]) == 0 {
 				delete(ka, ptNull)
 			}
@@ -696,15 +704,26 @@ func checkSegments(a, b *layout, f *File) {
 			ka[ptGnuStack] = xs
 		}
 	}
-	// PT_NULL entries are compared as a multiset, not by position: sortPhdrs
-	// reorders the table by p_paddr, so entries with distinct content change
-	// places, yet a lost or altered one must still be seen. Sorting both sides
-	// by the compared fields makes the loop below that comparison, in n log n.
+	// Entries of one type are compared as a multiset, not by position:
+	// sortPhdrs reorders the table by p_paddr, so entries of a repeated type
+	// (PT_NULL, an unknown type) with distinct content change places, yet a
+	// lost or altered one must still be seen. Sorting both sides by the
+	// compared fields makes the loop below that comparison, in n log n.
 	for _, m := range []map[uint32][]phdr{ka, kb} {
-		slices.SortFunc(m[ptNull], func(x, y phdr) int {
-			return cmp.Or(cmp.Compare(x.flags, y.flags), cmp.Compare(x.align, y.align),
-				cmp.Compare(x.vaddr, y.vaddr), cmp.Compare(x.memsz, y.memsz), cmp.Compare(x.filesz, y.filesz))
-		})
+		for typ, xs := range m {
+			if len(xs) < 2 {
+				continue
+			}
+			xs = slices.Clone(xs)
+			slices.SortFunc(xs, func(x, y phdr) int {
+				if moves[typ] { // address, size and alignment may move
+					return cmp.Compare(x.flags, y.flags)
+				}
+				return cmp.Or(cmp.Compare(x.flags, y.flags), cmp.Compare(x.align, y.align),
+					cmp.Compare(x.vaddr, y.vaddr), cmp.Compare(x.memsz, y.memsz), cmp.Compare(x.filesz, y.filesz))
+			})
+			m[typ] = xs
+		}
 	}
 	if len(ka) != len(kb) {
 		b.vfail("the set of segment types changed")
