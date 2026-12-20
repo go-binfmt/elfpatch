@@ -29,6 +29,11 @@ jobs:
         run: go test -race -count=1 -v -run 'Differential' ./...
       - name: test everything else
         run: go test -race -count=1 ./...
+      # zz_hamadryad_prebuilt_test.go carries the hamadryad build tag, so no
+      # other step compiles it: a command tree changed without regenerating the
+      # prebuilt table (hamadryad gen cmd/elfpatch) fails here.
+      - name: prebuilt command table is current
+        run: go test -count=1 -tags hamadryad -run 'TestHamadryadPrebuilt' ./cmd/elfpatch
 
   # The layout engine is a port of patchelf 0.19.3. Against that release built
   # from its tag, the growth cases must agree on more than the semantic fields:
