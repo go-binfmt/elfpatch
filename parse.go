@@ -55,9 +55,15 @@ type NoSpaceError struct {
 	// Cause is why growth could not place the value either (no section
 	// headers, a layout patchelf refuses, ...); nil from the in-place editors.
 	Cause error
+	// Missing names what is short when it is not bytes in a slot (a program
+	// header for execstack); empty otherwise. Have and Need are then 0 and 1.
+	Missing string
 }
 
 func (e *NoSpaceError) Error() string {
+	if e.Missing != "" {
+		return fmt.Sprintf("elfpatch: %s needs %s, and none is free and the file cannot be grown: %v", e.Field, e.Missing, e.Cause)
+	}
 	if e.Cause != nil {
 		return fmt.Sprintf("elfpatch: %s needs %d bytes but the slot holds %d, and the file cannot be grown: %v", e.Field, e.Need, e.Have, e.Cause)
 	}
@@ -167,6 +173,7 @@ type File struct {
 	osabi         byte
 	stackFlags    uint32
 	stackFromNull bool
+	stackNew      bool // PT_GNU_STACK was added by growing the program header table
 	stackTaken    phdr // the PT_NULL entry that became PT_GNU_STACK, as it was (stackFromNull)
 
 	// Growth bookkeeping (phase 2). grown is set once an edit rewrote the
@@ -177,6 +184,8 @@ type File struct {
 	sections   []string            // sections an edit replaced (.interp, .dynstr, .dynamic)
 	renamed    map[string]string   // DT_NEEDED renames, for the version-needed check
 	readSpan   func(off, n uint64) // set while buildRefIndex walks: the file bytes the walk reads
+
+	tx *txState // the running edit's undo record, see File.begin
 }
 
 type rng struct{ off, end uint64 }

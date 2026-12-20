@@ -57,7 +57,8 @@ func (f *File) OSABI() string {
 
 // SetOSABI sets e_ident[EI_OSABI] from a name patchelf accepts. The same value
 // is not a change.
-func (f *File) SetOSABI(name string) ([]Change, error) {
+func (f *File) SetOSABI(name string) (_ []Change, err error) {
+	defer f.begin()(&err)
 	v, ok := osabiArgs[strings.ToLower(strings.TrimSpace(name))]
 	if !ok {
 		return nil, fmt.Errorf("elfpatch: unrecognized OS ABI %q", name)
@@ -116,10 +117,15 @@ func (f *File) ExecStack() string {
 	return "-"
 }
 
-// SetExecStack makes the stack executable or not, in place. patchelf appends a
-// new PT_GNU_STACK header (growing the file) when there is none; here a spare
-// PT_NULL header is reused, and a file with neither is refused with ErrNoSpace.
-func (f *File) SetExecStack(exec bool) ([]Change, error) {
+// SetExecStack makes the stack executable or not. With no PT_GNU_STACK, a spare
+// PT_NULL header is reused (patchelf always adds one); with none, the program
+// header table is grown, as patchelf does. That growth moves the table, so it
+// needs the file to be growable: an executable (ET_EXEC) is refused with a
+// NoSpaceError whenever the table must grow, whatever else is edited (each edit
+// is its own layout rewrite), where patchelf 0.19.3 asserts. A refused edit
+// leaves the File unchanged.
+func (f *File) SetExecStack(exec bool) (_ []Change, err error) {
+	defer f.begin()(&err)
 	old := f.ExecStack()
 	flags := uint32(pfR | pfW)
 	if exec {
@@ -134,7 +140,7 @@ func (f *File) SetExecStack(exec bool) ([]Change, error) {
 			}
 		}
 		if p == nil {
-			return nil, &NoSpaceError{Field: "execstack", Need: 1, Cause: fmt.Errorf("no PT_GNU_STACK and no spare program header")}
+			return f.addStack(old, flags)
 		}
 		// As it was, by value: a growth reorders the table, and the verifier
 		// looks for this entry among the input's.
@@ -179,7 +185,8 @@ func (f *File) SetExecStack(exec bool) ([]Change, error) {
 // NoDefaultLib sets DF_1_NODEFLIB in DT_FLAGS_1, like patchelf --no-default-lib:
 // in place when the entry exists, else a DT_FLAGS_1 entry is put at the top of
 // .dynamic and the file grows.
-func (f *File) NoDefaultLib() ([]Change, error) {
+func (f *File) NoDefaultLib() (_ []Change, err error) {
+	defer f.begin()(&err)
 	if err := f.needsDyn(); err != nil {
 		return nil, err
 	}
@@ -205,7 +212,8 @@ func (f *File) NoDefaultLib() ([]Change, error) {
 
 // AddDebugTag adds a DT_DEBUG entry (value 0) at the top of .dynamic, like
 // patchelf --add-debug-tag. A file that has one is left alone.
-func (f *File) AddDebugTag() ([]Change, error) {
+func (f *File) AddDebugTag() (_ []Change, err error) {
+	defer f.begin()(&err)
 	if err := f.needsDyn(); err != nil {
 		return nil, err
 	}

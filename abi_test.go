@@ -126,10 +126,7 @@ func TestExecStack(t *testing.T) {
 				t.Errorf("debug/elf: %v", err)
 			}
 		}
-		_, err := parseT(t, elfgen.BuildLayout(abiSpec(class, be))).SetExecStack(true)
-		if !errors.Is(err, ErrNoSpace) {
-			t.Errorf("no header, no spare: %v, want ErrNoSpace", err)
-		}
+		// no header and no spare: the table grows (phdrgrow_test.go)
 	})
 }
 

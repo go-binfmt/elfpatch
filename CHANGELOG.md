@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased (planned v0.9.2)
+## Unreleased (planned v0.10.0)
+
+- `SetExecStack` and `--set-execstack` / `--clear-execstack` on a file with no
+  PT_GNU_STACK and no spare PT_NULL no longer fail with ErrNoSpace: the program
+  header table grows by one entry and a PT_GNU_STACK is appended, as patchelf
+  does. An ET_EXEC whose table cannot grow is still refused.
+- Every public editing method is all-or-nothing: an edit that returns an error
+  leaves the File (bytes and parsed state) as it was. A growth no longer makes a
+  second copy of the image (200 MiB, one `AddNeeded`: 421 MB allocated before
+  this fix, 211 MB after). The undo journal is append-only (one record per
+  write, undone in reverse), so its cost does not depend on the order of the
+  offsets a file chooses; each edit writes each range a bounded number of times.
+  A panic that unwinds through an edit rolls the File back and is then raised
+  again to the caller.
+- `RemoveNeeded` and `RemoveRpath` remove all their matches in one compaction of
+  `.dynamic` (linear in the entries, not once per match); 8000 matches on a
+  208 KB file journal 128 KB.
+
+## v0.9.2
 
 - The `elfpatch` command imports `github.com/go-hamadryad/hamadryad/cobra` with a
   generated prebuilt command table (`cmd/elfpatch/zz_hamadryad_prebuilt.go`;

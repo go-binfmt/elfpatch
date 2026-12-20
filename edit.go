@@ -26,9 +26,17 @@ func (c Change) String() string {
 func (f *File) write(off uint64, b []byte) {
 	f.allowed = append(f.allowed, rng{off, off + uint64(len(b))})
 	if inRange(off, uint64(len(b)), uint64(len(f.data))) {
+		f.journal(off, len(b))
 		copy(f.data[off:], b)
 	}
+	if afterWrite != nil {
+		afterWrite()
+	}
 }
+
+// afterWrite is a test seam: it runs after every write of the image, so a test
+// can make an edit fail in the middle, after it has changed something.
+var afterWrite func()
 
 func hasNUL(s string) bool { return strings.IndexByte(s, 0) >= 0 }
 
@@ -36,7 +44,8 @@ func hasNUL(s string) bool { return strings.IndexByte(s, 0) >= 0 }
 // value fits p_filesz. A longer value grows the file the way patchelf does
 // (.interp moves to new space); a file that cannot be grown (no section
 // headers) gets a *NoSpaceError (ErrNoSpace) and is left alone.
-func (f *File) SetInterpreter(value string) ([]Change, error) {
+func (f *File) SetInterpreter(value string) (_ []Change, err error) {
+	defer f.begin()(&err)
 	p := f.interp
 	if p == nil {
 		return nil, ErrNoInterp
@@ -513,29 +522,45 @@ func (f *File) setTag(i int, tag int64) {
 	f.dyn[i].tag = tag
 }
 
-// removeDyn deletes dynamic entry i by shifting the later ones down and
-// zero-filling (DT_NULL) the freed tail slot, as patchelf does.
-func (f *File) removeDyn(i int) error {
+// removeDyns deletes the dynamic entries at the indices drop (ascending, no
+// repeat) in one pass: the entries that stay move down over the removed ones,
+// in order, and the freed tail slots are zero-filled (DT_NULL), as patchelf
+// does one entry at a time. The result is the one that removing the entries one
+// by one gives, for the cost of one compaction and one reload of the table,
+// linear in the entries however many are removed; a loop that removed one entry
+// per call would move every later entry once per match.
+func (f *File) removeDyns(drop []int) error {
+	if len(drop) == 0 {
+		return nil
+	}
 	n := len(f.dyn)
-	start := f.dyn[i].off
+	start := f.dyn[drop[0]].off
 	end := f.dynProg.off + uint64(n)*f.entSize
-	shifted := make([]byte, end-start) // the later entries, one slot down; the last slot zero
-	copy(shifted, f.data[start+f.entSize:end])
-	// DT_MIPS_RLD_MAP_REL is relative to the address of its own slot, so a
-	// slot that moves down one entry needs its value raised by one entry, as
-	// patchelf's compactDynamic does; the .rld_map it names stays where it is.
-	for j := i + 1; j < n; j++ {
-		if f.dyn[j].tag != dtMipsRldMapRel {
+	out := make([]byte, end-start) // the entries that stay, down; the tail slots zero
+	w := uint64(0)
+	d := 0 // the next index of drop
+	for j := drop[0]; j < n; j++ {
+		if d < len(drop) && drop[d] == j {
+			d++
 			continue
 		}
-		v := shifted[uint64(j-i-1)*f.entSize+f.entSize/2:]
-		if f.Class == 32 {
-			f.Order.PutUint32(v, f.Order.Uint32(v)+uint32(f.entSize))
-		} else {
-			f.Order.PutUint64(v, f.Order.Uint64(v)+f.entSize)
+		src := f.data[f.dyn[j].off : f.dyn[j].off+f.entSize]
+		dst := out[w : w+f.entSize]
+		copy(dst, src)
+		// DT_MIPS_RLD_MAP_REL is relative to the address of its own slot, so a
+		// slot that moves down by d entries needs its value raised by d entries,
+		// as patchelf's compactDynamic does; the .rld_map it names stays where it is.
+		if f.dyn[j].tag == dtMipsRldMapRel {
+			v := dst[f.entSize/2:]
+			if f.Class == 32 {
+				f.Order.PutUint32(v, f.Order.Uint32(v)+uint32(f.entSize)*uint32(d))
+			} else {
+				f.Order.PutUint64(v, f.Order.Uint64(v)+f.entSize*uint64(d))
+			}
 		}
+		w += f.entSize
 	}
-	f.write(start, shifted)
+	f.write(start, out)
 	return f.loadDynamic()
 }
 
@@ -550,7 +575,8 @@ func (f *File) removeDyn(i int) error {
 // patchelf. An empty value leaves an empty entry, as patchelf --set-rpath ""
 // does (use RemoveRpath to delete it). With no entry to edit one is added
 // (growth), or ErrNoRpath.
-func (f *File) SetRpath(value string, force bool) ([]Change, error) {
+func (f *File) SetRpath(value string, force bool) (_ []Change, err error) {
+	defer f.begin()(&err)
 	if f.dynProg == nil {
 		return nil, ErrNoDynamic
 	}
@@ -659,27 +685,34 @@ var afterRpathWrite func(f *File, idx int)
 
 // RemoveRpath deletes the DT_RPATH/DT_RUNPATH entry (patchelf --remove-rpath)
 // by shifting the later dynamic entries down. No entry is not an error.
-func (f *File) RemoveRpath() ([]Change, error) {
+func (f *File) RemoveRpath() (_ []Change, err error) {
+	defer f.begin()(&err)
+	// One pass finds every entry, one compaction removes them: the table is not
+	// searched again from the top for each match.
 	var cs []Change
-	for {
-		idx, ok := f.firstDyn(dtRunpath, dtRpath)
-		if !ok {
-			return cs, nil
+	var drop []int
+	for i, e := range f.dyn {
+		if e.tag != dtRunpath && e.tag != dtRpath {
+			continue
 		}
-		old, err := f.strAt(f.dyn[idx].val)
+		old, err := f.strAt(e.val)
 		if err != nil {
 			return nil, err
 		}
 		field := "runpath"
-		if f.dyn[idx].tag == dtRpath {
+		if e.tag == dtRpath {
 			field = "rpath"
 		}
-		if err := f.removeDyn(idx); err != nil {
-			return nil, err
-		}
-		f.touched |= tRpath | tRunpath
+		drop = append(drop, i)
 		cs = append(cs, Change{field, old, ""})
 	}
+	if err := f.removeDyns(drop); err != nil {
+		return nil, err
+	}
+	if len(drop) > 0 {
+		f.touched |= tRpath | tRunpath
+	}
+	return cs, nil
 }
 
 func tagName(t int64) string {
@@ -694,31 +727,29 @@ func tagName(t int64) string {
 
 // RemoveNeeded deletes every DT_NEEDED entry named name. No match is not an
 // error (patchelf agrees): the result is empty.
-func (f *File) RemoveNeeded(name string) ([]Change, error) {
+func (f *File) RemoveNeeded(name string) (_ []Change, err error) {
+	defer f.begin()(&err)
+	// One pass over the table finds the matches, one compaction removes them.
 	var cs []Change
-	for {
-		idx := -1
-		for i, e := range f.dyn {
-			if e.tag != dtNeeded {
-				continue
-			}
-			s, err := f.strAt(e.val)
-			if err != nil {
-				return nil, err
-			}
-			if s == name {
-				idx = i
-				break
-			}
+	var drop []int
+	for i, e := range f.dyn {
+		if e.tag != dtNeeded {
+			continue
 		}
-		if idx < 0 {
-			break
-		}
-		if err := f.removeDyn(idx); err != nil {
+		s, err := f.strAt(e.val)
+		if err != nil {
 			return nil, err
 		}
+		if s == name {
+			drop = append(drop, i)
+			cs = append(cs, Change{"needed", name, ""})
+		}
+	}
+	if err := f.removeDyns(drop); err != nil {
+		return nil, err
+	}
+	if len(drop) > 0 {
 		f.touched |= tNeeded
-		cs = append(cs, Change{"needed", name, ""})
 	}
 	return cs, nil
 }
@@ -728,7 +759,8 @@ func (f *File) RemoveNeeded(name string) ([]Change, error) {
 // it is appended to .dynstr as patchelf does (a replacement that is a suffix of
 // the old name just points into it), and the version-needed file names that
 // carry the old name follow.
-func (f *File) ReplaceNeeded(old, new string) ([]Change, error) {
+func (f *File) ReplaceNeeded(old, new string) (_ []Change, err error) {
+	defer f.begin()(&err)
 	if new == "" || hasNUL(new) {
 		return nil, fmt.Errorf("elfpatch: invalid library name %q", new)
 	}
@@ -738,8 +770,9 @@ func (f *File) ReplaceNeeded(old, new string) ([]Change, error) {
 	done := map[uint64]bool{}
 	var cs []Change
 	var growIdx []int
-	// The references and the DT_NEEDED entries by offset are collected once, so
-	// the cost is linear in the entries however many distinct offsets match.
+	// The references and the DT_NEEDED entries by offset are collected once, and
+	// each distinct offset is written once (done), so the writes and the journal
+	// are one record per distinct string, whatever order the file stores them in.
 	var neededAt map[uint64][]int
 	var ix refIndex
 	for _, e := range f.dyn {
@@ -817,7 +850,9 @@ func (f *File) ShrinkRpath(allowedPrefixes []string) ([]Change, error) {
 // ShrinkRpathForce is ShrinkRpath under --force-rpath: the result is written as
 // SetRpath(value, force) writes it (patchelf.cc:1888-1898 applies after rpShrink).
 func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change, error) {
-	// With no search path cur is "" and SetRpath("") has nothing to do.
+	// With no search path cur is "" and SetRpath("") has nothing to do. The read
+	// only refusal comes before the transaction: nothing was written yet, and
+	// the transaction's own allocations are not spent on it.
 	cur, _, err := f.SearchPath()
 	if err != nil {
 		return nil, err
@@ -826,6 +861,12 @@ func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change,
 	if err != nil {
 		return nil, err
 	}
+	return f.atomic(func() ([]Change, error) {
+		return f.shrinkRpath(cur, needed, allowedPrefixes, force)
+	})
+}
+
+func (f *File) shrinkRpath(cur string, needed, allowedPrefixes []string, force bool) ([]Change, error) {
 	found := make([]bool, len(needed))
 	var keep strings.Builder
 	appendDir := func(d string) {
