@@ -590,6 +590,13 @@ func checkSegments(a, b *layout, f *File) {
 			b.vfail("PT_LOAD at %#x is not congruent with offset %#x modulo %#x", p.vaddr, p.off, p.align)
 		}
 	}
+	// The gABI requires the PT_LOAD entries in ascending p_vaddr, and Linux maps
+	// them in table order.
+	for i := 1; i < len(loads); i++ {
+		if loads[i].vaddr < loads[i-1].vaddr {
+			b.vfail("PT_LOAD entries are not in ascending p_vaddr order (%#x after %#x)", loads[i].vaddr, loads[i-1].vaddr)
+		}
+	}
 	sorted := slices.Clone(loads)
 	slices.SortFunc(sorted, func(x, y phdr) int { return cmp.Compare(x.vaddr, y.vaddr) })
 	for i := 1; i < len(sorted); i++ {
