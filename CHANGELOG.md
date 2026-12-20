@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A growth keeps the PT_LOAD entries in ascending p_vaddr order, as the ELF
+  gABI requires. patchelf sorts the whole table by p_paddr, which gives the same
+  order wherever p_paddr and p_vaddr agree; on a file where they disagree
+  elfpatch now orders the PT_LOAD entries by p_vaddr. The post-write
+  verification also refuses a table whose PT_LOAD entries are out of order.
+
 ## Unreleased (planned v0.10.0)
 
 - `SetExecStack` and `--set-execstack` / `--clear-execstack` on a file with no
