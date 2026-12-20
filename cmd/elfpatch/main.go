@@ -14,11 +14,12 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"strings"
 
 	"github.com/go-binfmt/elfpatch"
-	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
+	"github.com/go-hamadryad/hamadryad/cobra"
+	"github.com/go-hamadryad/hamadryad/pflag"
 )
 
 // Version may be set with -ldflags "-X main.Version=..."; otherwise the module
@@ -209,7 +210,7 @@ func RootCmd() *cobra.Command {
 			return run(cmd, o, cmd.Flags().Args())
 		},
 	}
-	fl := cmd.Flags()
+	fl := plainBools{cmd.Flags()}
 	fl.StringVar(&o.setInterp, "set-interpreter", "", "set PT_INTERP (in place when it fits, else the file grows)")
 	fl.StringVar(&o.setInterp, "interpreter", "", "alias of --set-interpreter, as in patchelf")
 	fl.BoolVar(&o.printInterp, "print-interpreter", false, "print PT_INTERP")
@@ -246,6 +247,67 @@ func RootCmd() *cobra.Command {
 		_ = fl.MarkHidden(n)
 	}
 	return cmd
+}
+
+// plainBool is a bool flag value that is not a pflag "bool flag": hamadryad's
+// pflag (ported from spf13/pflag v1.1.0) prints a bool flag as
+// "--name[=true|false]" in usage, which spf13/pflag v1.0.9 (what v0.9.0 used)
+// did not, and the usage text of elfpatch must not change. The type name stays
+// "bool" and the bare form still means true.
+type plainBool bool
+
+func (b *plainBool) String() string { return strconv.FormatBool(bool(*b)) }
+
+func (b *plainBool) Set(s string) error {
+	v, err := strconv.ParseBool(s)
+	if err != nil {
+		return err
+	}
+	*b = plainBool(v)
+	return nil
+}
+
+func (*plainBool) Type() string { return "bool" }
+
+// plainUint64 is the --page-size value with spf13/pflag v1.0.9's error text
+// (the strconv error as is); hamadryad's pflag words it differently.
+type plainUint64 uint64
+
+func (u *plainUint64) String() string { return strconv.FormatUint(uint64(*u), 10) }
+
+func (u *plainUint64) Set(s string) error {
+	v, err := strconv.ParseUint(s, 0, 64)
+	if err != nil {
+		return err
+	}
+	*u = plainUint64(v)
+	return nil
+}
+
+func (*plainUint64) Type() string { return "uint64" }
+
+// plainBools registers bool flags as plainBool; everything else is the
+// embedded flag set's.
+type plainBools struct{ *pflag.FlagSet }
+
+func (s plainBools) BoolVar(p *bool, name string, value bool, usage string) {
+	s.BoolVarP(p, name, "", value, usage)
+}
+
+func (s plainBools) BoolVarP(p *bool, name, shorthand string, value bool, usage string) {
+	*p = value
+	s.VarPF((*plainBool)(p), name, shorthand, usage).NoOptDefVal = "true"
+}
+
+func (s plainBools) Uint64Var(p *uint64, name string, value uint64, usage string) {
+	*p = value
+	s.VarP((*plainUint64)(p), name, "", usage)
+}
+
+func (s plainBools) BoolP(name, shorthand string, value bool, usage string) *bool {
+	p := new(bool)
+	s.BoolVarP(p, name, shorthand, value, usage)
+	return p
 }
 
 // mergePairs folds "--replace-needed A B" into "--replace-needed=A<sep>B" so

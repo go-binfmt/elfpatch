@@ -293,7 +293,11 @@ every operation moves sections and rewrites the headers:
 
 Reading it. On 16 KiB files the gap is the fixed start-up cost of a Go process and
 the cobra command tree (tracked in elfpatch#2, a separate issue; growth adds about
-0.1 ms to it). On 32 MiB files growth is 1.2x faster than patchelf: elfpatch maps
+0.1 ms to it). The command now imports `github.com/go-hamadryad/hamadryad/cobra`
+with its prebuilt command table, which removed about 0.05 ms of the 1.07 ms
+`--print-rpath` start-up on one core (an empty Go program is 0.83 ms on the same host);
+the table above predates that change. Output is byte-identical to v0.9.0 except that
+the `completion` subcommand help prints `--help[=true|false]`. On 32 MiB files growth is 1.2x faster than patchelf: elfpatch maps
 the file and writes the result once, where patchelf reads and writes it whole. **On
 4 MiB files growth is slower than patchelf (0.6-0.9x), which is an open defect**
 (go-binfmt/elfpatch#7): the file is copied into memory, written, mapped again and
