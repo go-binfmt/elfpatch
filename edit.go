@@ -770,8 +770,9 @@ func (f *File) ReplaceNeeded(old, new string) (_ []Change, err error) {
 	done := map[uint64]bool{}
 	var cs []Change
 	var growIdx []int
-	// The references and the DT_NEEDED entries by offset are collected once, so
-	// the cost is linear in the entries however many distinct offsets match.
+	// The references and the DT_NEEDED entries by offset are collected once, and
+	// each distinct offset is written once (done), so the writes and the journal
+	// are one record per distinct string, whatever order the file stores them in.
 	var neededAt map[uint64][]int
 	var ix refIndex
 	for _, e := range f.dyn {

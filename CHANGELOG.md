@@ -9,9 +9,11 @@
 - Every public editing method is all-or-nothing: an edit that returns an error
   leaves the File (bytes and parsed state) as it was. A growth no longer makes a
   second copy of the image (200 MiB, one `AddNeeded`: 421 MB allocated before
-  this fix, 211 MB after). The undo journal records a byte once per edit, so it
-  is bounded by the bytes the edit touches; a panic that unwinds through an edit
-  rolls the File back and goes on.
+  this fix, 211 MB after). The undo journal is append-only (one record per
+  write, undone in reverse), so its cost does not depend on the order of the
+  offsets a file chooses; each edit writes each range a bounded number of times.
+  A panic that unwinds through an edit rolls the File back and is then raised
+  again to the caller.
 - `RemoveNeeded` and `RemoveRpath` remove all their matches in one compaction of
   `.dynamic` (linear in the entries, not once per match); 8000 matches on a
   208 KB file journal 128 KB.

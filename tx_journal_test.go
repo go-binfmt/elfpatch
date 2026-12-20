@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-binfmt/elfpatch/internal/elfgen"
 )
@@ -69,6 +70,30 @@ func TestJournalOfManyRemovalsIsLinear(t *testing.T) {
 	t.Logf("journaled bytes by entries: %v", got)
 }
 
+// The removals are one pass: one write of the table however many entries match
+// (a write per match is the quadratic shape this test refuses).
+func TestRemovalsWriteTheTableOnce(t *testing.T) {
+	for _, n := range []int{50, 400} {
+		img := manyNeeded(n)
+		for _, rm := range []func(*File) error{
+			func(f *File) error { _, err := f.RemoveNeeded("liba.so.1"); return err },
+			func(f *File) error { _, err := f.RemoveRpath(); return err },
+		} {
+			f, err := Parse(bytes.Clone(img))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writes := 0
+			afterWrite = func() { writes++ }
+			err = rm(f)
+			afterWrite = nil
+			if err != nil || writes != 1 {
+				t.Errorf("n=%d: %d writes, %v; want one", n, writes, err)
+			}
+		}
+	}
+}
+
 // RemoveNeeded with several matches gives what removing them one by one gives.
 func TestRemoveNeededManyMatchesEqualsOneByOne(t *testing.T) {
 	names := []string{"liba.so.1", "libb.so.1", "liba.so.1", "liba.so.1", "libc.so.1", "liba.so.1"}
@@ -99,8 +124,9 @@ func TestRemoveNeededManyMatchesEqualsOneByOne(t *testing.T) {
 	}
 }
 
-// The journal keeps the first value of every byte, however the writes overlap,
-// and restores it: random overlapping writes, then a rollback.
+// The journal keeps the old bytes of every write, however the writes overlap,
+// and restores the first value of each byte: random overlapping writes, then a
+// rollback; the bytes journaled are the bytes written.
 func TestJournalRandomOverlapsRestoreAndAreBounded(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
 	for round := 0; round < 200; round++ {
@@ -108,30 +134,22 @@ func TestJournalRandomOverlapsRestoreAndAreBounded(t *testing.T) {
 		img := make([]byte, size)
 		rng.Read(img)
 		f := &File{data: bytes.Clone(img)}
-		touched := make([]bool, size)
+		want := 0
 		total := 0
 		journalBytes = func(n int) { total += n }
 		end := f.begin()
 		for i := 0; i < 1+rng.Intn(60); i++ {
 			off := rng.Intn(size)
 			n := 1 + rng.Intn(size-off)
-			for j := off; j < off+n; j++ {
-				touched[j] = true
-			}
+			want += n
 			f.journal(uint64(off), n)
 			for j := off; j < off+n; j++ {
 				f.data[j] = byte(rng.Intn(256))
 			}
 		}
 		journalBytes = nil
-		want := 0
-		for _, b := range touched {
-			if b {
-				want++
-			}
-		}
 		if total != want {
-			t.Fatalf("round %d: %d bytes journaled for %d distinct bytes touched", round, total, want)
+			t.Fatalf("round %d: %d bytes journaled for %d bytes written", round, total, want)
 		}
 		err := fmt.Errorf("refused")
 		end(&err)
@@ -222,7 +240,7 @@ func TestJournalOutsideATransactionKeepsNothing(t *testing.T) {
 	}
 }
 
-// An empty or negative range is nothing to keep: no copy, no span.
+// An empty or negative range is nothing to keep: no copy, no record.
 func TestJournalOfNothingKeepsNothing(t *testing.T) {
 	f := &File{data: make([]byte, 32)}
 	end := f.begin()
@@ -232,8 +250,146 @@ func TestJournalOfNothingKeepsNothing(t *testing.T) {
 	defer func() { journalBytes = nil }()
 	f.journal(5, 0)
 	f.journal(5, -3)
-	if total != 0 || len(f.tx.covered) != 0 || len(f.tx.undo) != 0 {
-		t.Fatalf("journaled %d bytes, %d spans, %d records for empty ranges", total, len(f.tx.covered), len(f.tx.undo))
+	if total != 0 || len(f.tx.undo) != 0 {
+		t.Fatalf("journaled %d bytes, %d records for empty ranges", total, len(f.tx.undo))
+	}
+}
+
+// reorderNeeded points the DT_NEEDED entries at their strings in the order
+// given by perm (entry i takes the offset of entry perm[i]), in the bytes, and
+// reloads the table: the file chooses the order of the string offsets.
+func reorderNeeded(t *testing.T, f *File, perm []int) {
+	t.Helper()
+	var at []dynEnt
+	for _, e := range f.dyn {
+		if e.tag == dtNeeded {
+			at = append(at, e)
+		}
+	}
+	if len(at) != len(perm) {
+		t.Fatalf("%d needed entries for a permutation of %d", len(at), len(perm))
+	}
+	vals := make([]uint64, len(at))
+	for i, e := range at {
+		vals[i] = e.val
+	}
+	for i, e := range at {
+		v := f.data[e.off+f.entSize/2 : e.off+f.entSize]
+		if f.Class == 32 {
+			f.Order.PutUint32(v, uint32(vals[perm[i]]))
+		} else {
+			f.Order.PutUint64(v, vals[perm[i]])
+		}
+	}
+	if err := f.loadDynamic(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func orders(n int) map[string][]int {
+	asc, desc := make([]int, n), make([]int, n)
+	for i := range asc {
+		asc[i], desc[i] = i, n-1-i
+	}
+	return map[string][]int{"ascending": asc, "descending": desc, "random": rand.New(rand.NewSource(3)).Perm(n)}
+}
+
+// Renaming n strings in place journals one record of the string's size per
+// distinct offset, whatever order the file stores them in: bytes and records are
+// counted, not timed. (A journal that kept its ranges sorted moved the spans it
+// held at every insertion, quadratic when the offsets descend.)
+func TestReplaceNeededJournalIsOneRecordPerStringInAnyOrder(t *testing.T) {
+	for _, n := range []int{500, 2000} {
+		for name, perm := range orders(n) {
+			f, err := Parse(manyNeeded(n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reorderNeeded(t, f, perm)
+			before := bytes.Clone(f.data)
+			records, total := 0, 0
+			journalBytes = func(k int) { records++; total += k }
+			cs, err := f.ReplaceNeeded("liba.so.1", "libb.so.1")
+			journalBytes = nil
+			if err != nil || len(cs) != n {
+				t.Fatalf("%s n=%d: %d changes, %v", name, n, len(cs), err)
+			}
+			if records != n || total != n*len("liba.so.1") {
+				t.Errorf("%s n=%d: %d records, %d bytes journaled; want %d records of %d bytes", name, n, records, total, n, len("liba.so.1"))
+			}
+			// A refusal after the writes puts every string back.
+			g, _ := Parse(bytes.Clone(before))
+			end := g.begin()
+			if _, err := g.ReplaceNeeded("liba.so.1", "libb.so.1"); err != nil {
+				t.Fatal(err)
+			}
+			refused := fmt.Errorf("refused")
+			end(&refused)
+			if !bytes.Equal(g.data, before) {
+				t.Errorf("%s n=%d: rollback did not restore the bytes", name, n)
+			}
+		}
+	}
+}
+
+// The cost of the journal does not depend on the order of the offsets: the same
+// edit, descending against ascending, takes about the same time. The counters
+// above are the contract; this one fails a structure that moves what it holds
+// at every insertion, which no per-record counter can see.
+func TestReplaceNeededDescendingCostsAsMuchAsAscending(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timed ratio")
+	}
+	const n = 100000
+	img := manyNeeded(n)
+	best := map[string]int64{}
+	for _, name := range []string{"ascending", "descending"} {
+		var perm []int
+		if name == "ascending" {
+			perm = orders(n)["ascending"]
+		} else {
+			perm = orders(n)["descending"]
+		}
+		for round := 0; round < 3; round++ {
+			f, err := Parse(bytes.Clone(img))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reorderNeeded(t, f, perm)
+			start := time.Now()
+			if _, err := f.ReplaceNeeded("liba.so.1", "libb.so.1"); err != nil {
+				t.Fatal(err)
+			}
+			d := time.Since(start).Nanoseconds()
+			if best[name] == 0 || d < best[name] {
+				best[name] = d
+			}
+		}
+	}
+	if best["descending"] > 8*best["ascending"]+int64(50*time.Millisecond) {
+		t.Errorf("descending %v against ascending %v", time.Duration(best["descending"]), time.Duration(best["ascending"]))
+	}
+}
+
+// Overlapping writes in one edit: the rollback restores the bytes the edit
+// began with, by undoing the records in reverse order.
+func TestRollbackOfOverlappingWritesRestoresTheOriginal(t *testing.T) {
+	img := []byte("0123456789abcdefghijklmnopqrstuv")
+	f := &File{data: bytes.Clone(img)}
+	end := f.begin()
+	for _, w := range []struct {
+		off uint64
+		s   string
+	}{{4, "XXXXXXXX"}, {6, "YYYY"}, {2, "ZZZZZZZZZZZZ"}, {4, "W"}, {0, "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV"}} {
+		f.write(w.off, []byte(w.s))
+	}
+	if len(f.tx.undo) != 5 {
+		t.Fatalf("%d records for 5 writes", len(f.tx.undo))
+	}
+	err := fmt.Errorf("refused")
+	end(&err)
+	if !bytes.Equal(f.data, img) {
+		t.Fatalf("restored %q, want %q", f.data, img)
 	}
 }
 
