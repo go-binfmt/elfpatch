@@ -133,7 +133,7 @@ type layout struct {
 // section byte and table scan of the verification is charged to it.
 func (l *layout) budget() *refBudget {
 	if l.bud == nil {
-		l.bud = newRefBudget(len(l.data))
+		l.bud = newRefBudget(len(l.data)) //budgetgate:ok one budget per image, made once and memoized in l.bud; spend only reuses it
 	}
 	return l.bud
 }
