@@ -73,7 +73,7 @@ func TestHostileBombChild(t *testing.T) {
 		runtime.ReadMemStats(&before)
 		_, err := SetRpath(p, "/"+strings.Repeat("z", 300), false, Options{})
 		runtime.ReadMemStats(&after)
-		wantMsg(t, err, ErrVerify, "string reference budget")
+		wantMsg(t, err, ErrVerify, "verification budget")
 		// The refusal allocates a bounded amount (about 70 MB for the 1 MiB
 		// case, measured), not the 1.06 GB of references of v0.8.2.
 		if got, max := after.TotalAlloc-before.TotalAlloc, uint64(96<<20); got > max {

@@ -68,6 +68,15 @@ func budgetLayoutStr(def bool, k, m, total, sections, pre int) *layout {
 	for s := 0; s < sections; s++ {
 		l.sh = append(l.sh, shdr{typ: typ, link: 1, off: uint64(pre), size: uint64(len(sec))})
 	}
+	return proportional(l)
+}
+
+// proportional gives l the budget of its size alone, refBudgetFactor per byte
+// and no floor, so that a test can pin the budget to the unit with a small
+// image: a floor of a million units would make every such image pass.
+func proportional(l *layout) *layout {
+	n := uint64(len(l.data)) * refBudgetFactor
+	l.bud = &refBudget{left: n, max: n}
 	return l
 }
 
@@ -97,14 +106,14 @@ func TestVerifierVersionBudgets(t *testing.T) {
 			}
 			over := budgetLayout(def, k, m, max+1, 1)
 			err := over.run(func() { collectStrings(over) })
-			wantMsg(t, err, ErrVerify, "string reference budget")
+			wantMsg(t, err, ErrVerify, "verification budget")
 			// two overlapping sections each within the budget, together over it
 			half := budgetLayout(def, k, m, max/2+1, 1)
 			if err := half.run(func() { collectStrings(half) }); err != nil {
 				t.Fatalf("one section of %d visits: %v", max/2+1, err)
 			}
 			two := budgetLayout(def, k, m, max/2+1, 2)
-			wantMsg(t, two.run(func() { collectStrings(two) }), ErrVerify, "string reference budget")
+			wantMsg(t, two.run(func() { collectStrings(two) }), ErrVerify, "verification budget")
 		})
 	}
 }
@@ -119,7 +128,7 @@ func TestVerifierChargesSymbolReferences(t *testing.T) {
 		for i := 0; i < pre-1; i++ {
 			data[i] = 'a'
 		}
-		l := &layout{class: 64, order: binary.LittleEndian, data: data, names: []byte{0}}
+		l := proportional(&layout{class: 64, order: binary.LittleEndian, data: data, names: []byte{0}})
 		l.sh = []shdr{{}, {typ: 3, off: 0, size: pre}}
 		for s := 0; s < sections; s++ {
 			l.sh = append(l.sh, shdr{typ: shtDynsym, link: 1, off: pre, size: uint64(entries * ent)})
@@ -132,5 +141,5 @@ func TestVerifierChargesSymbolReferences(t *testing.T) {
 	if err := run(entries, 1); err != nil {
 		t.Fatalf("one section: %v", err)
 	}
-	wantMsg(t, run(entries, 2), ErrVerify, "string reference budget")
+	wantMsg(t, run(entries, 2), ErrVerify, "verification budget")
 }

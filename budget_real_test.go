@@ -24,7 +24,8 @@ func TestRealELFBudgetRatio(t *testing.T) {
 	}
 	var n int
 	var worst float64
-	var worstName string
+	var worstName, wholeName string
+	var whole float64
 	for _, p := range files {
 		data, err := os.ReadFile(p)
 		if err != nil || len(data) < 64 || string(data[:4]) != "\x7fELF" {
@@ -43,11 +44,31 @@ func TestRealELFBudgetRatio(t *testing.T) {
 		if r := float64(refs.spent) / float64(len(data)); r > worst {
 			worst, worstName = r, p
 		}
+		// the whole verification of an unedited file against itself: the sections,
+		// names, references and strings read, on either side
+		a, aerr := loadLayout(data, 0)
+		b, berr := loadLayout(data, 0)
+		if aerr != nil || berr != nil {
+			continue
+		}
+		if err := b.run(func() { checkGrown(a, b, &File{}) }); err != nil {
+			t.Errorf("%s: a real file is refused by the verification: %v", p, err)
+			continue
+		}
+		for _, l := range []*layout{a, b} {
+			if r := float64(l.bud.max-l.bud.left) / float64(len(data)); r > whole {
+				whole, wholeName = r, p
+			}
+		}
 	}
 	if n == 0 {
 		t.Skip("no ELF file to measure")
 	}
 	t.Logf("%d real ELF files; highest ratio %.3f units per byte (budget %d) for %s", n, worst, refBudgetFactor, worstName)
+	t.Logf("whole verification of a file against itself: highest ratio %.3f units per byte for %s", whole, wholeName)
+	if whole > refBudgetFactor/4 {
+		t.Errorf("a real file costs %.3f units per byte to verify, over a quarter of the budget (%d): %s", whole, refBudgetFactor, wholeName)
+	}
 	if worst > refBudgetFactor/4 {
 		t.Errorf("a real file costs %.3f units per byte, over a quarter of the budget (%d): %s", worst, refBudgetFactor, worstName)
 	}

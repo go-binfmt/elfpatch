@@ -10,6 +10,7 @@ package elfpatch
 // checked against 32 bits instead of wrapping.
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/binary"
 	"fmt"
@@ -122,6 +123,27 @@ type layout struct {
 	basis   []int  // basis[i]: the id of the section symbol tables mean by index i
 	repl    map[string][]byte
 	forced  uint64 // --page-size
+
+	nameMemo map[uint32]string // secName by name offset: the string table is never edited
+	bud      *refBudget        // the work verification may spend on this image, see budget
+	metered  bool              // every secName is charged its length: set while verifying
+}
+
+// budget is the one budget of this image: every reference, section name,
+// section byte and table scan of the verification is charged to it.
+func (l *layout) budget() *refBudget {
+	if l.bud == nil {
+		l.bud = newRefBudget(len(l.data))
+	}
+	return l.bud
+}
+
+// spend charges n units to the budget of the image, and refuses the document
+// when they overrun it.
+func (l *layout) spend(n uint64) {
+	if err := l.budget().charge(n); err != nil {
+		l.vfail("%v", err)
+	}
 }
 
 func (l *layout) fail(format string, a ...any) {
@@ -402,6 +424,7 @@ func (l *layout) load() {
 		}
 		l.basis = append(l.basis, i)
 	}
+	l.secName(0) // every name is read, and charged, here and inside run
 	if l.find(ldCacheSection) >= 0 {
 		l.fail("the file carries a %s note (patchelf --build-resolution-cache); growing it is not supported", ldCacheSection)
 	}
@@ -409,13 +432,26 @@ func (l *layout) load() {
 
 func (l *layout) secName(i int) string {
 	o := l.sh[i].name
-	b := l.names[o:]
-	for j, c := range b {
-		if c == 0 {
-			return string(b[:j])
+	if s, ok := l.nameMemo[o]; ok {
+		if l.metered { // the caller hashes or compares it: that costs its length
+			l.spend(uint64(len(s)))
+		}
+		return s
+	}
+	// Section headers may name one long string from any offset in it: every
+	// distinct offset is read and copied once, and charged.
+	s := ""
+	if b := l.names[o:]; len(b) > 0 {
+		if j := bytes.IndexByte(b, 0); j >= 0 {
+			l.spend(uint64(j))
+			s = string(b[:j])
 		}
 	}
-	return ""
+	if l.nameMemo == nil {
+		l.nameMemo = map[uint32]string{}
+	}
+	l.nameMemo[o] = s
+	return s
 }
 
 // find returns the index of the first section called name, or -1.
@@ -1218,11 +1254,19 @@ func (l *layout) remapSymbols() {
 	if l.is32() {
 		symSize = 16
 	}
+	seen := map[[2]uint64]bool{}
 	for i := 1; i < len(l.sh); i++ {
 		s := l.sh[i]
 		if s.typ != shtSymtab && s.typ != shtDynsym {
 			continue
 		}
+		// Headers may overlap: a table seen through k headers is remapped once, not
+		// k times (a second pass would read the new indexes as old ones, and the
+		// work would grow with the headers times the table).
+		if seen[[2]uint64{s.off, s.size}] {
+			continue
+		}
+		seen[[2]uint64{s.off, s.size}] = true
 		b := l.secBytes(s)
 		for at := uint64(0); at+symSize <= uint64(len(b)); at += symSize {
 			sym := b[at : at+symSize]
