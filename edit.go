@@ -37,6 +37,7 @@ func hasNUL(s string) bool { return strings.IndexByte(s, 0) >= 0 }
 // (.interp moves to new space); a file that cannot be grown (no section
 // headers) gets a *NoSpaceError (ErrNoSpace) and is left alone.
 func (f *File) SetInterpreter(value string) ([]Change, error) {
+	defer f.meter().done()
 	p := f.interp
 	if p == nil {
 		return nil, ErrNoInterp
@@ -576,6 +577,7 @@ var dynDecoded func(n int)
 // does (use RemoveRpath to delete it). With no entry to edit one is added
 // (growth), or ErrNoRpath.
 func (f *File) SetRpath(value string, force bool) ([]Change, error) {
+	defer f.meter().done()
 	if f.dynProg == nil {
 		return nil, ErrNoDynamic
 	}
@@ -595,7 +597,11 @@ func (f *File) SetRpath(value string, force bool) ([]Change, error) {
 			return nil, fmt.Errorf("%w: adding one needs growth: %v", ErrNoRpath, err)
 		}
 		f.touched |= tRpath | tRunpath
-		if got, _, err := f.SearchPath(); err != nil || got != value {
+		got, _, err := f.SearchPath()
+		if err != nil {
+			return nil, err // a refusal (the budget) is reported as it is, not as a mismatch
+		}
+		if got != value {
 			return nil, fmt.Errorf("%w: search path reads back %q", ErrVerify, got)
 		}
 		return []Change{{strings.ToLower(strings.TrimPrefix(tagName(want), "DT_")), "", value}}, nil
@@ -656,7 +662,11 @@ func (f *File) SetRpath(value string, force bool) ([]Change, error) {
 	if afterRpathWrite != nil {
 		afterRpathWrite(f, idx)
 	}
-	if s, err := f.strAt(f.dyn[idx].val); err != nil || s != value {
+	s, err := f.strAt(f.dyn[idx].val)
+	if err != nil {
+		return nil, err
+	}
+	if s != value {
 		return nil, fmt.Errorf("%w: search path reads back %q", ErrVerify, s)
 	}
 	// The edited entry carries the wanted tag whatever the other entries are.
@@ -667,7 +677,11 @@ func (f *File) SetRpath(value string, force bool) ([]Change, error) {
 	// Under force with both tags there are two DT_RPATH afterwards, which is
 	// patchelf's own result, so the first one is not necessarily the edited one.
 	if !(force && conv >= 0 && rp >= 0) {
-		if got, _, err := f.SearchPath(); err != nil || got != value {
+		got, _, err := f.SearchPath()
+		if err != nil {
+			return nil, err
+		}
+		if got != value {
 			return nil, fmt.Errorf("%w: search path reads back %q", ErrVerify, got)
 		}
 	}
@@ -685,6 +699,7 @@ var afterRpathWrite func(f *File, idx int)
 // RemoveRpath deletes the DT_RPATH/DT_RUNPATH entry (patchelf --remove-rpath)
 // by shifting the later dynamic entries down. No entry is not an error.
 func (f *File) RemoveRpath() ([]Change, error) {
+	defer f.meter().done()
 	// One pass finds every entry, one compaction removes them: the table is not
 	// searched again from the top for each match.
 	var cs []Change
@@ -726,6 +741,7 @@ func tagName(t int64) string {
 // RemoveNeeded deletes every DT_NEEDED entry named name. No match is not an
 // error (patchelf agrees): the result is empty.
 func (f *File) RemoveNeeded(name string) ([]Change, error) {
+	defer f.meter().done()
 	// One pass over the table finds the matches, one compaction removes them.
 	var cs []Change
 	var drop []int
@@ -757,6 +773,7 @@ func (f *File) RemoveNeeded(name string) ([]Change, error) {
 // the old name just points into it), and the version-needed file names that
 // carry the old name follow.
 func (f *File) ReplaceNeeded(old, new string) ([]Change, error) {
+	defer f.meter().done()
 	if new == "" || hasNUL(new) {
 		return nil, fmt.Errorf("elfpatch: invalid library name %q", new)
 	}
@@ -845,6 +862,7 @@ func (f *File) ShrinkRpath(allowedPrefixes []string) ([]Change, error) {
 // ShrinkRpathForce is ShrinkRpath under --force-rpath: the result is written as
 // SetRpath(value, force) writes it (patchelf.cc:1888-1898 applies after rpShrink).
 func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change, error) {
+	defer f.meter().done()
 	// With no search path cur is "" and SetRpath("") has nothing to do.
 	cur, _, err := f.SearchPath()
 	if err != nil {
@@ -869,6 +887,7 @@ func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change,
 		}
 	}
 	seenDir := map[string]bool{}
+	pb := newProbeBudget(len(f.data))
 	var keep strings.Builder
 	appendDir := func(d string) {
 		if keep.Len() > 0 {
@@ -893,7 +912,7 @@ func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change,
 			still := missing[:0]
 			for _, lib := range missing {
 				// The path is built and handed to the system: its length is part of the cost.
-				if err := f.charge(probeCost + uint64(len(d)) + uint64(len(lib))); err != nil {
+				if err := pb.charge(probeCost + uint64(len(d)) + uint64(len(lib))); err != nil {
 					return nil, err
 				}
 				if probed != nil {
@@ -928,6 +947,38 @@ func SplitColon(s string) []string {
 // probeCost is what one providesLib probe is charged: it opens and reads a file
 // header, which costs more than the bytes it looks at.
 const probeCost = 64
+
+// probeBudgetFloor and probeBudgetFactor size the budget of the probes of one
+// ShrinkRpath, in units of probeCost plus the bytes of the path. The probes
+// are system calls, so their number is not bounded by the size of the file:
+// directories times names, and a real Spack-like binary of 22 KB holds 120
+// directories and 60 names (7200 probes, about 1.4 million units), which the
+// editor budget of the file (1 MiB) refused though v0.9 accepts it in 10 ms.
+// Measured on fractal (a failing open of a 127-byte path, 1.35 us, about 190
+// units): the floor of 2^26 units is about 350000 such probes, about 0.5 s
+// at most; a file larger than 1 MiB gets 64 units per byte. An operation past it
+// is not malformed, it is too much: ErrTooMuchWork, not ErrCorrupt.
+const (
+	probeBudgetFloor  = 1 << 26
+	probeBudgetFactor = 64
+)
+
+// newProbeBudget makes the budget of the probes of one ShrinkRpath; a test
+// replaces it to hand the operation a smaller one.
+var newProbeBudget = func(size int) *probeBudget {
+	n := max(uint64(size)*probeBudgetFactor, probeBudgetFloor)
+	return &probeBudget{left: n, max: n}
+}
+
+type probeBudget struct{ left, max uint64 }
+
+func (b *probeBudget) charge(n uint64) error {
+	if n > b.left {
+		return fmt.Errorf("%w: more than %d units of probes (each directory against each name still missing)", ErrTooMuchWork, b.max)
+	}
+	b.left -= n
+	return nil
+}
 
 // probed is a test seam: ShrinkRpath reports each path it is about to probe, so
 // a test can count the probes without a clock.

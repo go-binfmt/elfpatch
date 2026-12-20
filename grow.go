@@ -26,6 +26,9 @@ func (f *File) adopt(data []byte) error {
 	g.stackTaken = f.stackTaken
 	g.forcedPage, g.renamed, g.sections = f.forcedPage, f.renamed, f.sections
 	g.grown = true
+	// The budget of the running edit goes on: growth is metered by what the edit
+	// has spent, it does not get a new one.
+	g.bud = f.bud
 	*f = *g
 	return nil
 }
@@ -195,6 +198,7 @@ func (f *File) addStringTag(tag int64, value string) error {
 // it is appended to .dynstr, and a library with no DT_SONAME gets one at the
 // top of .dynamic.
 func (f *File) SetSoname(value string) ([]Change, error) {
+	defer f.meter().done()
 	if hasNUL(value) {
 		return nil, fmt.Errorf("elfpatch: invalid soname %q", value)
 	}
@@ -243,6 +247,7 @@ func (f *File) SetSoname(value string) ([]Change, error) {
 // at the TOP of .dynamic (so they are searched first). A name already needed
 // is added again, as patchelf does.
 func (f *File) AddNeeded(libs ...string) ([]Change, error) {
+	defer f.meter().done()
 	set := slices.Clone(libs)
 	slices.Sort(set)
 	set = slices.Compact(set)
@@ -283,6 +288,7 @@ func (f *File) AddNeeded(libs ...string) ([]Change, error) {
 // value is "old:dirs" (or just dirs when there is none), and it is set as
 // SetRpath sets it, so a file with no entry gets a DT_RUNPATH.
 func (f *File) AddRpath(dirs string, force bool) ([]Change, error) {
+	defer f.meter().done()
 	if err := f.needsDyn(); err != nil {
 		return nil, err
 	}

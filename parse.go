@@ -46,6 +46,10 @@ var (
 	// ErrVerify: the output did not re-parse as the input plus the targeted
 	// change. Nothing was written.
 	ErrVerify = errors.New("elfpatch: post-write verification failed")
+	// ErrTooMuchWork: the operation asked for more file-system probes than one
+	// call may make (ShrinkRpath: directories times names). The file is not
+	// malformed, so this is not ErrCorrupt; nothing is written.
+	ErrTooMuchWork = errors.New("elfpatch: the operation needs more work than one call may spend")
 )
 
 // NoSpaceError carries the numbers behind ErrNoSpace.
@@ -158,7 +162,7 @@ type File struct {
 	strOff, strLen uint64 // dynstr, as file offsets; strLen 0 when absent
 	hasStr         bool
 
-	bud *refBudget // the work the queries and edits of this File may cost, see charge
+	bud *refBudget // the work the running edit may cost, see meter; nil outside an edit
 
 	allowed []rng // byte ranges the edits declared (see File.write)
 	closer  func() error
@@ -385,32 +389,74 @@ func (f *File) vaddrToOff(a uint64) (uint64, bool) {
 // Every call is charged the bytes it reads: a .dynamic of k entries may name one
 // long string from k offsets, and k reads of it would cost k times its length.
 func (f *File) strAt(o uint64) (string, error) {
+	return f.strAtB(f.workBudget(), o)
+}
+
+// strAtB is strAt charged to b.
+func (f *File) strAtB(b *refBudget, o uint64) (string, error) {
 	if !f.hasStr || o >= f.strLen {
 		return "", corrupt("string offset %d outside .dynstr (%d bytes)", o, f.strLen)
 	}
-	b := f.data[f.strOff+o : f.strOff+f.strLen]
-	i := bytes.IndexByte(b, 0)
+	s := f.data[f.strOff+o : f.strOff+f.strLen]
+	i := bytes.IndexByte(s, 0)
 	if i >= 0 {
-		if err := f.charge(uint64(i) + 1); err != nil {
+		if err := b.charge(uint64(i) + 1); err != nil {
 			return "", err
 		}
-		return string(b[:i]), nil
+		return string(s[:i]), nil
 	}
-	if err := f.charge(uint64(len(b))); err != nil {
+	if err := b.charge(uint64(len(s))); err != nil {
 		return "", err
 	}
 	return "", corrupt("unterminated string at .dynstr+%d", o)
 }
 
-// charge spends n units of the budget of this File (newRefBudget of its size,
-// made on first use) and refuses the work that overruns it. The loops of the
-// editor whose count comes from the file and whose body reads file-controlled
-// data are charged here, as the verifier's are on the layout.
-func (f *File) charge(n uint64) error {
-	if f.bud == nil {
-		f.bud = newRefBudget(len(f.data)) //budgetgate:ok one budget per File, made once and memoized in f.bud; charge only reuses it
+// newBudget makes the budget of one operation; a test replaces it to hand an
+// operation a smaller one.
+var newBudget = func(size int) *refBudget {
+	return newRefBudget(size) //budgetgate:ok one budget per operation: meter calls it once per outermost edit, workBudget once per query
+}
+
+// meter starts the budget of one public edit and returns the function that ends
+// it. The scope is the CALL: an edit started inside an edit (ShrinkRpath calls
+// SetRpath) spends the budget of the outer one, and the next call starts afresh,
+// so a run of a thousand edits is not refused for its length, while each edit is
+// bounded by its own input. Growth (adopt) hands the same budget to the grown
+// File: it does not refill it.
+func (f *File) meter() meterEnd {
+	if f.bud != nil {
+		return meterEnd{}
 	}
-	return f.bud.charge(n)
+	f.bud = newBudget(len(f.data))
+	return meterEnd{f}
+}
+
+// meterEnd ends the budget a meter started; a value, not a closure, so a call
+// allocates nothing beyond the budget itself. The zero value ends nothing.
+type meterEnd struct{ f *File }
+
+func (m meterEnd) done() {
+	if m.f != nil {
+		m.f.bud = nil
+	}
+}
+
+// workBudget is the budget the current work is charged to: the running edit's,
+// or, for a query made outside any edit, a new one that belongs to that query
+// alone. It never writes the File, so concurrent readers do not race on it.
+func (f *File) workBudget() *refBudget {
+	if b := f.bud; b != nil {
+		return b
+	}
+	return newBudget(len(f.data))
+}
+
+// charge spends n units of the budget of the running edit and refuses the work
+// that overruns it. The loops of the editor whose count comes from the file and
+// whose body reads file-controlled data are charged here, as the verifier's are
+// on the layout.
+func (f *File) charge(n uint64) error {
+	return f.workBudget().charge(n)
 }
 
 func (f *File) firstDyn(tags ...int64) (int, bool) {
@@ -457,9 +503,10 @@ func (f *File) HasDynamic() bool { return f.dynProg != nil }
 // Needed returns the DT_NEEDED names in order.
 func (f *File) Needed() ([]string, error) {
 	var out []string
+	b := f.workBudget() // one budget for the whole query: k entries may name one long string
 	for _, e := range f.dyn {
 		if e.tag == dtNeeded {
-			s, err := f.strAt(e.val)
+			s, err := f.strAtB(b, e.val)
 			if err != nil {
 				return nil, err
 			}

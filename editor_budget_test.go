@@ -3,6 +3,7 @@ package elfpatch
 import (
 	"bytes"
 	"debug/elf"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,8 +13,10 @@ import (
 	"github.com/go-binfmt/elfpatch/internal/elfgen"
 )
 
-// The editor is held to the same per-operation budget as the verifier: a loop whose
-// count comes from the file and whose body reads file-controlled data is charged.
+// The editor is held to a budget of its own per CALL (each public edit starts one,
+// each query has one, nothing is kept between calls), sized like the verifier's:
+// a loop whose count comes from the file and whose body reads file-controlled
+// data is charged. The probes of ShrinkRpath have their own budget (see probeBudgetFloor).
 // The documents below hit one loop each, with entries that are not identical.
 
 // fillDynamic overwrites the spare entries of .dynamic (all but the last, which
@@ -253,11 +256,15 @@ func TestFileChargesRefuseWhenTheBudgetIsSpent(t *testing.T) {
 	})
 	t.Run("rpath probes", func(t *testing.T) {
 		f := open(t)
-		// enough for reading the path and the names (a dozen units), less than
-		// one probe (probeCost), so only the probe's own charge can refuse.
-		f.bud = &refBudget{left: probeCost - 1, max: probeCost - 1}
+		// less than one probe (probeCost): only the probe's own charge can refuse,
+		// and the file is not malformed, so the error is not ErrCorrupt.
+		prev := newProbeBudget
+		newProbeBudget = func(int) *probeBudget { return &probeBudget{left: probeCost - 1, max: probeCost - 1} }
+		t.Cleanup(func() { newProbeBudget = prev })
 		_, err := f.ShrinkRpath(nil)
-		wantMsg(t, err, ErrCorrupt, "budget")
+		if !errors.Is(err, ErrTooMuchWork) || errors.Is(err, ErrCorrupt) {
+			t.Fatalf("ShrinkRpath over a spent probe budget: %v, want ErrTooMuchWork and not ErrCorrupt", err)
+		}
 	})
 }
 

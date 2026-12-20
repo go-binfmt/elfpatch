@@ -58,6 +58,7 @@ func (f *File) OSABI() string {
 // SetOSABI sets e_ident[EI_OSABI] from a name patchelf accepts. The same value
 // is not a change.
 func (f *File) SetOSABI(name string) ([]Change, error) {
+	defer f.meter().done()
 	v, ok := osabiArgs[strings.ToLower(strings.TrimSpace(name))]
 	if !ok {
 		return nil, fmt.Errorf("elfpatch: unrecognized OS ABI %q", name)
@@ -120,6 +121,7 @@ func (f *File) ExecStack() string {
 // new PT_GNU_STACK header (growing the file) when there is none; here a spare
 // PT_NULL header is reused, and a file with neither is refused with ErrNoSpace.
 func (f *File) SetExecStack(exec bool) ([]Change, error) {
+	defer f.meter().done()
 	old := f.ExecStack()
 	flags := uint32(pfR | pfW)
 	if exec {
@@ -180,6 +182,7 @@ func (f *File) SetExecStack(exec bool) ([]Change, error) {
 // in place when the entry exists, else a DT_FLAGS_1 entry is put at the top of
 // .dynamic and the file grows.
 func (f *File) NoDefaultLib() ([]Change, error) {
+	defer f.meter().done()
 	if err := f.needsDyn(); err != nil {
 		return nil, err
 	}
@@ -206,6 +209,7 @@ func (f *File) NoDefaultLib() ([]Change, error) {
 // AddDebugTag adds a DT_DEBUG entry (value 0) at the top of .dynamic, like
 // patchelf --add-debug-tag. A file that has one is left alone.
 func (f *File) AddDebugTag() ([]Change, error) {
+	defer f.meter().done()
 	if err := f.needsDyn(); err != nil {
 		return nil, err
 	}

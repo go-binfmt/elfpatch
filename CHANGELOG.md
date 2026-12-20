@@ -4,8 +4,13 @@
 
 - Bounds the work a hostile ELF file can cause, in the post-write verification
   and in the editor, with one budget (`max(8 units x file size, 1 MiB)`) per
-  operation: each verification, editor layout and opened `File`; `adopt` starts
-  a new one. Refs #31.
+  CALL: each public edit starts a fresh one (nested edits and `adopt` growth
+  spend the running edit's), each query has its own, and nothing is kept on
+  the `File`, so any number of calls on one file succeeds and concurrent
+  readers share no state. A refusal is `ErrCorrupt`; `SetRpath` returns it
+  instead of a verification failure. `ShrinkRpath` probes have their own
+  budget (`max(64 units x file size, 2^26)`, about 0.5 s of failing opens on
+  fractal) and fail with `ErrTooMuchWork`, not `ErrCorrupt`. Refs #31.
 - `RemoveNeeded` and `RemoveRpath` find every match in one pass and compact the
   dynamic table once (were: matches x entries; 78.6 s on a 16.8 MB file, now
   0.24 s). `ShrinkRpath` probes each distinct needed name once per directory,
