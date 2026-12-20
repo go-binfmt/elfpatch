@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A grown program header table stays inside the PT_LOAD that mapped the old one
+  whether or not the file has a PT_PHDR (before, only a file with PT_PHDR was
+  covered). On musl a table that no PT_LOAD maps is not recorded, so
+  `dl_iterate_phdr` reports `phnum` 0 for the library and a C++ exception thrown
+  through it aborts the process; glibc copies the table from the file and is
+  unaffected. When the next PT_LOAD is in the way the segment is left as it is.
+  The post-write verification refuses a file whose input mapped the table and
+  whose output does not.
 - A growth keeps the PT_LOAD entries in ascending p_vaddr order, as the ELF
   gABI requires. patchelf sorts the whole table by p_paddr, which gives the same
   order wherever p_paddr and p_vaddr agree; on a file where they disagree

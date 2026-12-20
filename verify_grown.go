@@ -618,6 +618,11 @@ func checkSegments(a, b *layout, f *File) {
 		}
 		return phdr{}, false
 	}
+	// A table that a PT_LOAD mapped must stay mapped: musl reports no program
+	// headers for a library whose table is outside every PT_LOAD.
+	if a.phdrMapped() && !b.phdrMapped() {
+		b.vfail("the program header table [%#x,+%#x) is no longer inside a PT_LOAD", b.phoff(), uint64(len(b.ph))*b.phentsize())
+	}
 	for i := 1; i < len(b.sh); i++ {
 		s := b.sh[i]
 		if s.flags&shfAlloc == 0 || s.size == 0 {

@@ -1129,17 +1129,45 @@ func (l *layout) dynEntSize() uint64 { return 2 * l.word() }
 // without touching the segment, which after several growths can leave its tail
 // past the segment's end; extending a segment that has no memory-only tail
 // (memsz == filesz) costs nothing and keeps the table inside a mapping.
+//
+// It is called whether or not the file has a PT_PHDR: musl records the table
+// for dl_iterate_phdr only when a PT_LOAD maps it, and reports no program
+// headers at all otherwise, so an unwinder cannot find the library's
+// PT_GNU_EH_FRAME. When the segment cannot be extended (it has a memory-only
+// tail, or the next PT_LOAD starts before the new end) the table is left as
+// it is: refusing would break files that glibc, which copies the table from
+// the file, still loads; verifyGrown refuses only a file whose input had the
+// table mapped and the output does not.
 func (l *layout) coverPhdr(off, size uint64) {
 	for i := range l.ph {
 		p := &l.ph[i]
 		if p.typ != ptLoad || p.off > off || off >= p.off+p.filesz || p.memsz != p.filesz {
 			continue
 		}
-		if end := off + size - p.off; end > p.filesz {
-			p.filesz, p.memsz = end, end
+		end := off + size - p.off
+		if end <= p.filesz {
+			return
 		}
+		for _, q := range l.ph {
+			if q.typ == ptLoad && q.vaddr > p.vaddr && p.vaddr+end > q.vaddr {
+				return
+			}
+		}
+		p.filesz, p.memsz = end, end
 		return
 	}
+}
+
+// phdrMapped reports whether a PT_LOAD maps the whole program header table
+// from the file, which is what musl needs to report it to dl_iterate_phdr.
+func (l *layout) phdrMapped() bool {
+	size := uint64(len(l.ph)) * l.phentsize()
+	for _, p := range l.ph {
+		if p.typ == ptLoad && p.off <= l.phoff() && l.phoff()+size <= p.off+p.filesz {
+			return true
+		}
+	}
+	return false
 }
 
 // rewriteHeaders writes the program and section header tables and fixes the
@@ -1151,10 +1179,10 @@ func (l *layout) rewriteHeaders(phdrAddress uint64) {
 			l.ph[i].vaddr, l.ph[i].paddr = phdrAddress, phdrAddress
 			sz := uint64(len(l.ph)) * l.phentsize()
 			l.ph[i].filesz, l.ph[i].memsz = sz, sz
-			l.coverPhdr(l.phoff(), sz)
 			break
 		}
 	}
+	l.coverPhdr(l.phoff(), uint64(len(l.ph))*l.phentsize())
 	l.sortPhdrs()
 	pe := l.phentsize()
 	l.checkOff(l.phoff(), uint64(len(l.ph))*pe)
