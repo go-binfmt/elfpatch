@@ -141,6 +141,62 @@ func TestJournalRandomOverlapsRestoreAndAreBounded(t *testing.T) {
 	}
 }
 
+// The one pass reads every candidate before it removes any: a name the string
+// table cannot give is refused, and nothing changes. Without a match nothing is
+// written at all.
+func TestRemoveManyRefusesAnUnreadableNameAndWritesNothingWithoutMatch(t *testing.T) {
+	img := elfgen.Build(elfgen.Spec{Interp: "/lib/ld.so.1", Needed: []string{"liba.so.1", "libb.so.1"}, Soname: "libx.so.1", Rpath: "/a/b"})
+	for _, tag := range []int64{dtNeeded, dtRunpath} {
+		f, err := Parse(bytes.Clone(img))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hit := -1
+		for i, e := range f.dyn {
+			if e.tag == tag || (tag == dtRunpath && e.tag == dtRpath) {
+				hit = i
+			}
+		}
+		if hit < 0 {
+			t.Fatalf("no entry with tag %d in the image", tag)
+		}
+		f.dyn[hit].val = 1 << 40
+		before := bytes.Clone(f.data)
+		var cs []Change
+		if tag == dtNeeded {
+			cs, err = f.RemoveNeeded("liba.so.1")
+		} else {
+			cs, err = f.RemoveRpath()
+		}
+		if err == nil || cs != nil || !bytes.Equal(f.data, before) {
+			t.Errorf("tag %d: an unreadable name gave %v, %v (bytes kept %v)", tag, cs, err, bytes.Equal(f.data, before))
+		}
+	}
+	f, _ := Parse(bytes.Clone(img))
+	writes := 0
+	afterWrite = func() { writes++ }
+	defer func() { afterWrite = nil }()
+	cs, err := f.RemoveNeeded("libnone.so")
+	if err != nil || len(cs) != 0 || writes != 0 || f.touched&tNeeded != 0 || !bytes.Equal(f.data, img) {
+		t.Errorf("no match: %v %v, %d writes, touched %v", cs, err, writes, f.touched)
+	}
+}
+
+// An empty or negative range is nothing to keep: no copy, no span.
+func TestJournalOfNothingKeepsNothing(t *testing.T) {
+	f := &File{data: make([]byte, 32)}
+	end := f.begin()
+	defer end(new(error))
+	total := 0
+	journalBytes = func(n int) { total += n }
+	defer func() { journalBytes = nil }()
+	f.journal(5, 0)
+	f.journal(5, -3)
+	if total != 0 || len(f.tx.covered) != 0 || len(f.tx.undo) != 0 {
+		t.Fatalf("journaled %d bytes, %d spans, %d records for empty ranges", total, len(f.tx.covered), len(f.tx.undo))
+	}
+}
+
 // An edit that panics after it has written something is rolled back, and the
 // panic goes on. Every editing method must show it on at least one image: this
 // is the test that fails when a method loses its transaction opener, whether or

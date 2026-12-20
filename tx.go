@@ -105,10 +105,13 @@ func (f *File) rollback(t *txState) {
 // the size of the image), however many times it rewrites them; an edit that
 // shifts a table down once per match is no longer quadratic in memory.
 func (f *File) journal(off uint64, n int) {
-	t := f.tx
-	if t == nil || n <= 0 {
+	if f.tx == nil {
 		return
 	}
+	if n <= 0 {
+		return
+	}
+	t := f.tx
 	if len(f.data) == 0 || t.base != &f.data[0] {
 		// The image is another one (a growth swapped it in): its spans are its own.
 		t.base = nil
