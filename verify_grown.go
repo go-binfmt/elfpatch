@@ -154,6 +154,10 @@ func checkGrown(a, b *layout, f *File) {
 		clear(l.h[l.l.atShnum() : l.l.atShnum()+2])
 		clear(l.h[l.l.atShstrndx() : l.l.atShstrndx()+2])
 	}
+	// --set-os-abi declared one byte; the header must read exactly that.
+	if f.touched&tOSABI != 0 {
+		ha[eiOSABI] = f.osabi
+	}
 	if !bytes.Equal(ha, hb) {
 		b.vfail("ELF header changed")
 	}
@@ -233,7 +237,7 @@ func checkGrown(a, b *layout, f *File) {
 	}
 
 	checkStrings(a, b, f)
-	checkSegments(a, b)
+	checkSegments(a, b, f)
 }
 
 const shtVerneedType = 0x6ffffffe
@@ -279,7 +283,42 @@ func checkDynamic(a, b *layout, sa, sb shdr, f *File) {
 			return e.tag == dtNeeded || e.tag == dtSoname || e.tag == dtRpath || e.tag == dtRunpath
 		})
 	}
-	da, db := drop(a.dynList(sa)), drop(b.dynList(sb))
+	da, db := a.dynList(sa), b.dynList(sb)
+	// --no-default-lib and --add-debug-tag put one entry at the top of
+	// .dynamic: it must be the only change to its tag, and carry the value
+	// the edit meant.
+	for _, c := range []struct {
+		bit  touched
+		tag  int64
+		want func(old uint64, had bool) uint64
+	}{
+		{tFlags1, dtFlags1, func(old uint64, _ bool) uint64 { return old | df1NoDefLib }},
+		{tDebug, dtDebug, func(old uint64, _ bool) uint64 { return 0 }},
+	} {
+		if f.touched&c.bit == 0 {
+			continue
+		}
+		var old, got uint64
+		var had bool
+		var nb int
+		da = slices.DeleteFunc(da, func(e dent) bool {
+			if e.tag == c.tag {
+				old, had = e.val, true
+			}
+			return e.tag == c.tag
+		})
+		db = slices.DeleteFunc(db, func(e dent) bool {
+			if e.tag == c.tag {
+				got = e.val
+				nb++
+			}
+			return e.tag == c.tag
+		})
+		if nb != 1 || got != c.want(old, had) {
+			b.vfail(".dynamic: tag %#x appears %d times with value %#x, want one with %#x", c.tag, nb, got, c.want(old, had))
+		}
+	}
+	da, db = drop(da), drop(db)
 	if len(da) != len(db) {
 		b.vfail(".dynamic: %d other entries before, %d after", len(da), len(db))
 	}
@@ -521,7 +560,7 @@ func checkStrings(a, b *layout, f *File) {
 	}
 }
 
-func checkSegments(a, b *layout) {
+func checkSegments(a, b *layout, f *File) {
 	n := uint64(len(b.data))
 	var loads []phdr
 	for _, p := range b.ph {
@@ -638,6 +677,25 @@ func checkSegments(a, b *layout) {
 		return m
 	}
 	ka, kb := kinds(a), kinds(b)
+	// --set/--clear-execstack declared its result: the flags PT_GNU_STACK ends
+	// with and, when there was none, the one spare PT_NULL that became it (an
+	// entry that is zero but for its type, flags and an alignment of 1).
+	if f.touched&tStack != 0 {
+		if f.stackFromNull {
+			// SetExecStack declares this only after taking a PT_NULL of the input
+			ka[ptNull] = ka[ptNull][min(1, len(ka[ptNull])):]
+			if len(ka[ptNull]) == 0 {
+				delete(ka, ptNull)
+			}
+			ka[ptGnuStack] = []phdr{{typ: ptGnuStack, flags: f.stackFlags, align: 1}}
+			// below, flags, alignment, p_vaddr, p_memsz and p_filesz are compared
+			// (p_offset and p_paddr are not): a stale address or size fails there
+		} else if xs := ka[ptGnuStack]; len(xs) > 0 {
+			xs = slices.Clone(xs)
+			xs[0].flags = f.stackFlags
+			ka[ptGnuStack] = xs
+		}
+	}
 	if len(ka) != len(kb) {
 		b.vfail("the set of segment types changed")
 	}
