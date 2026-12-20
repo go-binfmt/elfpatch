@@ -58,6 +58,25 @@ func TestArgFileUnreadable(t *testing.T) {
 	}
 }
 
+// When the target of a dangling link cannot be created (its directory is
+// missing, or the links loop), patchelf's open(O_CREAT) fails and it exits 1
+// (patchelf.cc writeFile:472, main:3306); elfpatch replaces the link by a
+// regular file and exits 0.
+func TestOutputThroughUncreatableLink(t *testing.T) {
+	for name, target := range map[string]string{"missing directory": "nodir/target", "loop": "loop"} {
+		p := fixture(t)
+		d := t.TempDir()
+		link := filepath.Join(d, "link")
+		if err := os.Symlink(target, link); err != nil {
+			t.Skip(err)
+		}
+		mustDo(t, "--set-rpath", "/a", "--output", link, p)
+		if st, err := os.Lstat(link); err != nil || !st.Mode().IsRegular() {
+			t.Errorf("%s: the link was not replaced by the output: %v %v", name, st, err)
+		}
+	}
+}
+
 // patchelf writes --output through a symlink: the link survives, its target is
 // replaced (atomically, as for the in-place edit). A dangling link has no
 // target and is replaced by the file.
