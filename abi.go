@@ -57,7 +57,8 @@ func (f *File) OSABI() string {
 
 // SetOSABI sets e_ident[EI_OSABI] from a name patchelf accepts. The same value
 // is not a change.
-func (f *File) SetOSABI(name string) ([]Change, error) {
+func (f *File) SetOSABI(name string) (_ []Change, err error) {
+	defer f.begin()(&err)
 	v, ok := osabiArgs[strings.ToLower(strings.TrimSpace(name))]
 	if !ok {
 		return nil, fmt.Errorf("elfpatch: unrecognized OS ABI %q", name)
@@ -109,7 +110,8 @@ func (f *File) ExecStack() string {
 // NoSpaceError whenever the table must grow, whatever else is edited (each edit
 // is its own layout rewrite), where patchelf 0.19.3 asserts. A refused edit
 // leaves the File unchanged.
-func (f *File) SetExecStack(exec bool) ([]Change, error) {
+func (f *File) SetExecStack(exec bool) (_ []Change, err error) {
+	defer f.begin()(&err)
 	old := f.ExecStack()
 	flags := uint32(pfR | pfW)
 	if exec {
@@ -166,7 +168,8 @@ func (f *File) SetExecStack(exec bool) ([]Change, error) {
 // NoDefaultLib sets DF_1_NODEFLIB in DT_FLAGS_1, like patchelf --no-default-lib:
 // in place when the entry exists, else a DT_FLAGS_1 entry is put at the top of
 // .dynamic and the file grows.
-func (f *File) NoDefaultLib() ([]Change, error) {
+func (f *File) NoDefaultLib() (_ []Change, err error) {
+	defer f.begin()(&err)
 	if err := f.needsDyn(); err != nil {
 		return nil, err
 	}
@@ -192,7 +195,8 @@ func (f *File) NoDefaultLib() ([]Change, error) {
 
 // AddDebugTag adds a DT_DEBUG entry (value 0) at the top of .dynamic, like
 // patchelf --add-debug-tag. A file that has one is left alone.
-func (f *File) AddDebugTag() ([]Change, error) {
+func (f *File) AddDebugTag() (_ []Change, err error) {
+	defer f.begin()(&err)
 	if err := f.needsDyn(); err != nil {
 		return nil, err
 	}

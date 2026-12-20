@@ -183,6 +183,8 @@ type File struct {
 	sections   []string            // sections an edit replaced (.interp, .dynstr, .dynamic)
 	renamed    map[string]string   // DT_NEEDED renames, for the version-needed check
 	readSpan   func(off, n uint64) // set while buildRefIndex walks: the file bytes the walk reads
+
+	tx *txState // the running edit's undo record, see File.begin
 }
 
 type rng struct{ off, end uint64 }
