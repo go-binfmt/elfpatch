@@ -60,6 +60,17 @@ func txImages() map[string][]byte {
 			}
 			binary.LittleEndian.PutUint16(d[at:], 0x7fff)
 			imgs[fmt.Sprintf("badshstr%d-exec%v", c, e)] = d
+			// A PT_NULL header with junk members, further ones, a PT_GNU_STACK, and both.
+			for name, s := range map[string]elfgen.LSpec{
+				"null":  {NullPhdr: true},
+				"nulls": {NullPhdr: true, MoreNull: 2},
+				"stack": {Stack: 6},
+				"both":  {NullPhdr: true, Stack: 7},
+			} {
+				s.Class, s.Exec = c, e
+				s.Interp, s.Needed, s.Soname, s.Rpath = spec.Interp, spec.Needed, spec.Soname, spec.Rpath
+				imgs[fmt.Sprintf("%s%d-exec%v", name, c, e)] = elfgen.BuildLayout(s)
+			}
 		}
 	}
 	return imgs

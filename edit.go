@@ -29,7 +29,14 @@ func (f *File) write(off uint64, b []byte) {
 		f.journal(off, len(b))
 		copy(f.data[off:], b)
 	}
+	if afterWrite != nil {
+		afterWrite()
+	}
 }
+
+// afterWrite is a test seam: it runs after every write of the image, so a test
+// can make an edit fail in the middle, after it has changed something.
+var afterWrite func()
 
 func hasNUL(s string) bool { return strings.IndexByte(s, 0) >= 0 }
 
@@ -515,29 +522,45 @@ func (f *File) setTag(i int, tag int64) {
 	f.dyn[i].tag = tag
 }
 
-// removeDyn deletes dynamic entry i by shifting the later ones down and
-// zero-filling (DT_NULL) the freed tail slot, as patchelf does.
-func (f *File) removeDyn(i int) error {
+// removeDyns deletes the dynamic entries at the indices drop (ascending, no
+// repeat) in one pass: the entries that stay move down over the removed ones,
+// in order, and the freed tail slots are zero-filled (DT_NULL), as patchelf
+// does one entry at a time. The result is the one that removing the entries one
+// by one gives, for the cost of one compaction and one reload of the table,
+// linear in the entries however many are removed; a loop that removed one entry
+// per call would move every later entry once per match.
+func (f *File) removeDyns(drop []int) error {
+	if len(drop) == 0 {
+		return nil
+	}
 	n := len(f.dyn)
-	start := f.dyn[i].off
+	start := f.dyn[drop[0]].off
 	end := f.dynProg.off + uint64(n)*f.entSize
-	shifted := make([]byte, end-start) // the later entries, one slot down; the last slot zero
-	copy(shifted, f.data[start+f.entSize:end])
-	// DT_MIPS_RLD_MAP_REL is relative to the address of its own slot, so a
-	// slot that moves down one entry needs its value raised by one entry, as
-	// patchelf's compactDynamic does; the .rld_map it names stays where it is.
-	for j := i + 1; j < n; j++ {
-		if f.dyn[j].tag != dtMipsRldMapRel {
+	out := make([]byte, end-start) // the entries that stay, down; the tail slots zero
+	w := uint64(0)
+	d := 0 // the next index of drop
+	for j := drop[0]; j < n; j++ {
+		if d < len(drop) && drop[d] == j {
+			d++
 			continue
 		}
-		v := shifted[uint64(j-i-1)*f.entSize+f.entSize/2:]
-		if f.Class == 32 {
-			f.Order.PutUint32(v, f.Order.Uint32(v)+uint32(f.entSize))
-		} else {
-			f.Order.PutUint64(v, f.Order.Uint64(v)+f.entSize)
+		src := f.data[f.dyn[j].off : f.dyn[j].off+f.entSize]
+		dst := out[w : w+f.entSize]
+		copy(dst, src)
+		// DT_MIPS_RLD_MAP_REL is relative to the address of its own slot, so a
+		// slot that moves down by d entries needs its value raised by d entries,
+		// as patchelf's compactDynamic does; the .rld_map it names stays where it is.
+		if f.dyn[j].tag == dtMipsRldMapRel {
+			v := dst[f.entSize/2:]
+			if f.Class == 32 {
+				f.Order.PutUint32(v, f.Order.Uint32(v)+uint32(f.entSize)*uint32(d))
+			} else {
+				f.Order.PutUint64(v, f.Order.Uint64(v)+f.entSize*uint64(d))
+			}
 		}
+		w += f.entSize
 	}
-	f.write(start, shifted)
+	f.write(start, out)
 	return f.loadDynamic()
 }
 
@@ -664,26 +687,32 @@ var afterRpathWrite func(f *File, idx int)
 // by shifting the later dynamic entries down. No entry is not an error.
 func (f *File) RemoveRpath() (_ []Change, err error) {
 	defer f.begin()(&err)
+	// One pass finds every entry, one compaction removes them: the table is not
+	// searched again from the top for each match.
 	var cs []Change
-	for {
-		idx, ok := f.firstDyn(dtRunpath, dtRpath)
-		if !ok {
-			return cs, nil
+	var drop []int
+	for i, e := range f.dyn {
+		if e.tag != dtRunpath && e.tag != dtRpath {
+			continue
 		}
-		old, err := f.strAt(f.dyn[idx].val)
+		old, err := f.strAt(e.val)
 		if err != nil {
 			return nil, err
 		}
 		field := "runpath"
-		if f.dyn[idx].tag == dtRpath {
+		if e.tag == dtRpath {
 			field = "rpath"
 		}
-		if err := f.removeDyn(idx); err != nil {
-			return nil, err
-		}
-		f.touched |= tRpath | tRunpath
+		drop = append(drop, i)
 		cs = append(cs, Change{field, old, ""})
 	}
+	if err := f.removeDyns(drop); err != nil {
+		return nil, err
+	}
+	if len(drop) > 0 {
+		f.touched |= tRpath | tRunpath
+	}
+	return cs, nil
 }
 
 func tagName(t int64) string {
@@ -700,30 +729,27 @@ func tagName(t int64) string {
 // error (patchelf agrees): the result is empty.
 func (f *File) RemoveNeeded(name string) (_ []Change, err error) {
 	defer f.begin()(&err)
+	// One pass over the table finds the matches, one compaction removes them.
 	var cs []Change
-	for {
-		idx := -1
-		for i, e := range f.dyn {
-			if e.tag != dtNeeded {
-				continue
-			}
-			s, err := f.strAt(e.val)
-			if err != nil {
-				return nil, err
-			}
-			if s == name {
-				idx = i
-				break
-			}
+	var drop []int
+	for i, e := range f.dyn {
+		if e.tag != dtNeeded {
+			continue
 		}
-		if idx < 0 {
-			break
-		}
-		if err := f.removeDyn(idx); err != nil {
+		s, err := f.strAt(e.val)
+		if err != nil {
 			return nil, err
 		}
+		if s == name {
+			drop = append(drop, i)
+			cs = append(cs, Change{"needed", name, ""})
+		}
+	}
+	if err := f.removeDyns(drop); err != nil {
+		return nil, err
+	}
+	if len(drop) > 0 {
 		f.touched |= tNeeded
-		cs = append(cs, Change{"needed", name, ""})
 	}
 	return cs, nil
 }

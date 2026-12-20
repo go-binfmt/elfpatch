@@ -28,6 +28,9 @@ func (f *File) adopt(data []byte) error {
 	g.grown = true
 	g.tx = f.tx
 	*f = *g
+	if afterWrite != nil {
+		afterWrite() // the swap is a write of the whole image, for the tests that fail an edit after one
+	}
 	return nil
 }
 
