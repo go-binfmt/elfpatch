@@ -171,7 +171,9 @@ func TestFileChargesRefuseWhenTheBudgetIsSpent(t *testing.T) {
 	})
 	t.Run("rpath probes", func(t *testing.T) {
 		f := open(t)
-		f.bud = spent()
+		// enough for reading the path and the names (a dozen units), less than
+		// one probe (probeCost), so only the probe's own charge can refuse.
+		f.bud = &refBudget{left: probeCost - 1, max: probeCost - 1}
 		_, err := f.ShrinkRpath(nil)
 		wantMsg(t, err, ErrCorrupt, "budget")
 	})
