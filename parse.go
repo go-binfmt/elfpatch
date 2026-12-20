@@ -55,9 +55,15 @@ type NoSpaceError struct {
 	// Cause is why growth could not place the value either (no section
 	// headers, a layout patchelf refuses, ...); nil from the in-place editors.
 	Cause error
+	// Missing names what is short when it is not bytes in a slot (a program
+	// header for execstack); empty otherwise. Have and Need are then 0 and 1.
+	Missing string
 }
 
 func (e *NoSpaceError) Error() string {
+	if e.Missing != "" {
+		return fmt.Sprintf("elfpatch: %s needs %s, and none is free and the file cannot be grown: %v", e.Field, e.Missing, e.Cause)
+	}
 	if e.Cause != nil {
 		return fmt.Sprintf("elfpatch: %s needs %d bytes but the slot holds %d, and the file cannot be grown: %v", e.Field, e.Need, e.Have, e.Cause)
 	}

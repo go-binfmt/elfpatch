@@ -483,9 +483,16 @@ func TestDifferentialCLI(t *testing.T) {
 						t.Errorf("sizes differ: patchelf %d, elfpatch %d", len(a), len(b))
 					} else {
 						n := 0
+						// The bytes that differ must be the first PT_LOAD's
+						// p_filesz and p_memsz (elfpatch extends it over the grown
+						// table, patchelf leaves it short), nothing else.
+						lo, hi := firstLoadSizeFields(t, a)
 						for i := range a {
 							if a[i] != b[i] {
 								n++
+								if i < lo || i >= hi {
+									t.Errorf("byte %d differs, outside the first PT_LOAD's p_filesz/p_memsz [%d,%d)", i, lo, hi)
+								}
 							}
 						}
 						if n == 0 || n > c.maxDiff {
@@ -528,4 +535,31 @@ func TestDifferentialCLI(t *testing.T) {
 		ran++
 	}
 	t.Logf("CLI differential lane: %d argument vectors compared against %s", ran, refVersion)
+}
+
+// firstLoadSizeFields returns the file range [lo,hi) spanning p_filesz and
+// p_memsz of the first PT_LOAD program header of img.
+func firstLoadSizeFields(t *testing.T, img []byte) (lo, hi int) {
+	t.Helper()
+	f, err := elf.NewFile(bytes.NewReader(img))
+	if err != nil {
+		t.Fatalf("firstLoadSizeFields: %v", err)
+	}
+	var phoff, phentsize int
+	var filesz, memsz, width int
+	if f.Class == elf.ELFCLASS64 {
+		phoff, phentsize = int(f.ByteOrder.Uint64(img[32:])), int(f.ByteOrder.Uint16(img[54:]))
+		filesz, memsz, width = 32, 40, 8
+	} else {
+		phoff, phentsize = int(f.ByteOrder.Uint32(img[28:])), int(f.ByteOrder.Uint16(img[42:]))
+		filesz, memsz, width = 16, 20, 4
+	}
+	for i, p := range f.Progs {
+		if p.Type == elf.PT_LOAD {
+			base := phoff + i*phentsize
+			return base + filesz, base + memsz + width
+		}
+	}
+	t.Fatalf("firstLoadSizeFields: no PT_LOAD")
+	return 0, 0
 }

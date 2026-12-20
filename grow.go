@@ -33,7 +33,10 @@ func (f *File) adopt(data []byte) error {
 // replaced sections. sections names the sections the edit replaces, for the
 // verifier.
 func (f *File) relayout(sections []string, edit func(l *layout)) error {
-	l, err := loadLayout(f.data, f.forcedPage)
+	// The layout edits its image in place (setPhnum writes e_phnum before a
+	// later step can refuse), so it gets a copy: a refused edit leaves f.data
+	// byte for byte as it was.
+	l, err := loadLayout(slices.Clone(f.data), f.forcedPage)
 	if err != nil {
 		return err
 	}
@@ -60,6 +63,12 @@ func growErr(field string, have, need uint64, shared bool, cause error) error {
 		return fmt.Errorf("%w: another name points into the %s string, and the file cannot be grown: %v", ErrAmbiguous, field, cause)
 	}
 	return &NoSpaceError{Field: field, Have: have, Need: need, Cause: cause}
+}
+
+// growMissingErr is the refusal for an edit that needs a whole entry (a program
+// header) rather than bytes in a slot, and could not grow the file to get it.
+func growMissingErr(field, missing string, cause error) error {
+	return &NoSpaceError{Field: field, Have: 0, Need: 1, Cause: cause, Missing: missing}
 }
 
 // appendStrings appends NUL-terminated strings to the string section and
@@ -159,7 +168,7 @@ func (f *File) addStack(old string, flags uint32) ([]Change, error) {
 		l.force = true
 	})
 	if err != nil {
-		return nil, growErr("execstack", 0, 1, false, err)
+		return nil, growMissingErr("execstack", "a program header", err)
 	}
 	f.stackFlags, f.stackNew = flags, true
 	f.touched |= tStack
