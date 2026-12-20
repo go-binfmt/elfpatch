@@ -118,7 +118,8 @@ func TestRemapSymbolsOncePerTable(t *testing.T) {
 		basis: []int{0, 1, 2},
 	}
 	l.remapSymbols()
-	if got := hle.Uint16(data[6:]); got != 2 {
+	// the layout writes into its own copy of the image (copy on write)
+	if got := hle.Uint16(l.data[6:]); got != 2 {
 		t.Fatalf("st_shndx = %d, want 2: the table was remapped %s", got, map[bool]string{true: "twice", false: "once"}[got == 1])
 	}
 }

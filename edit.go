@@ -26,9 +26,17 @@ func (c Change) String() string {
 func (f *File) write(off uint64, b []byte) {
 	f.allowed = append(f.allowed, rng{off, off + uint64(len(b))})
 	if inRange(off, uint64(len(b)), uint64(len(f.data))) {
+		f.journal(off, len(b))
 		copy(f.data[off:], b)
 	}
+	if afterWrite != nil {
+		afterWrite()
+	}
 }
+
+// afterWrite is a test seam: it runs after every write of the image, so a test
+// can make an edit fail in the middle, after it has changed something.
+var afterWrite func()
 
 func hasNUL(s string) bool { return strings.IndexByte(s, 0) >= 0 }
 
@@ -36,8 +44,8 @@ func hasNUL(s string) bool { return strings.IndexByte(s, 0) >= 0 }
 // value fits p_filesz. A longer value grows the file the way patchelf does
 // (.interp moves to new space); a file that cannot be grown (no section
 // headers) gets a *NoSpaceError (ErrNoSpace) and is left alone.
-func (f *File) SetInterpreter(value string) ([]Change, error) {
-	defer f.meter().done()
+func (f *File) SetInterpreter(value string) (_ []Change, err error) {
+	defer f.begin()(&err)
 	p := f.interp
 	if p == nil {
 		return nil, ErrNoInterp
@@ -576,8 +584,8 @@ var dynDecoded func(n int)
 // patchelf. An empty value leaves an empty entry, as patchelf --set-rpath ""
 // does (use RemoveRpath to delete it). With no entry to edit one is added
 // (growth), or ErrNoRpath.
-func (f *File) SetRpath(value string, force bool) ([]Change, error) {
-	defer f.meter().done()
+func (f *File) SetRpath(value string, force bool) (_ []Change, err error) {
+	defer f.begin()(&err)
 	if f.dynProg == nil {
 		return nil, ErrNoDynamic
 	}
@@ -698,8 +706,8 @@ var afterRpathWrite func(f *File, idx int)
 
 // RemoveRpath deletes the DT_RPATH/DT_RUNPATH entry (patchelf --remove-rpath)
 // by shifting the later dynamic entries down. No entry is not an error.
-func (f *File) RemoveRpath() ([]Change, error) {
-	defer f.meter().done()
+func (f *File) RemoveRpath() (_ []Change, err error) {
+	defer f.begin()(&err)
 	// One pass finds every entry, one compaction removes them: the table is not
 	// searched again from the top for each match.
 	var cs []Change
@@ -740,8 +748,8 @@ func tagName(t int64) string {
 
 // RemoveNeeded deletes every DT_NEEDED entry named name. No match is not an
 // error (patchelf agrees): the result is empty.
-func (f *File) RemoveNeeded(name string) ([]Change, error) {
-	defer f.meter().done()
+func (f *File) RemoveNeeded(name string) (_ []Change, err error) {
+	defer f.begin()(&err)
 	// One pass over the table finds the matches, one compaction removes them.
 	var cs []Change
 	var drop []int
@@ -772,8 +780,8 @@ func (f *File) RemoveNeeded(name string) ([]Change, error) {
 // it is appended to .dynstr as patchelf does (a replacement that is a suffix of
 // the old name just points into it), and the version-needed file names that
 // carry the old name follow.
-func (f *File) ReplaceNeeded(old, new string) ([]Change, error) {
-	defer f.meter().done()
+func (f *File) ReplaceNeeded(old, new string) (_ []Change, err error) {
+	defer f.begin()(&err)
 	if new == "" || hasNUL(new) {
 		return nil, fmt.Errorf("elfpatch: invalid library name %q", new)
 	}
@@ -783,8 +791,9 @@ func (f *File) ReplaceNeeded(old, new string) ([]Change, error) {
 	done := map[uint64]bool{}
 	var cs []Change
 	var growIdx []int
-	// The references and the DT_NEEDED entries by offset are collected once, so
-	// the cost is linear in the entries however many distinct offsets match.
+	// The references and the DT_NEEDED entries by offset are collected once, and
+	// each distinct offset is written once (done), so the writes and the journal
+	// are one record per distinct string, whatever order the file stores them in.
 	var neededAt map[uint64][]int
 	var ix refIndex
 	for _, e := range f.dyn {
@@ -862,8 +871,10 @@ func (f *File) ShrinkRpath(allowedPrefixes []string) ([]Change, error) {
 // ShrinkRpathForce is ShrinkRpath under --force-rpath: the result is written as
 // SetRpath(value, force) writes it (patchelf.cc:1888-1898 applies after rpShrink).
 func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change, error) {
-	defer f.meter().done()
-	// With no search path cur is "" and SetRpath("") has nothing to do.
+	// With no search path cur is "" and SetRpath("") has nothing to do. The read
+	// only refusal comes before the transaction: nothing was written yet, and
+	// the transaction's own allocations are not spent on it. Each query below
+	// spends a budget of its own.
 	cur, _, err := f.SearchPath()
 	if err != nil {
 		return nil, err
@@ -872,6 +883,12 @@ func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change,
 	if err != nil {
 		return nil, err
 	}
+	return f.atomic(func() ([]Change, error) {
+		return f.shrinkRpath(cur, needed, allowedPrefixes, force)
+	})
+}
+
+func (f *File) shrinkRpath(cur string, needed, allowedPrefixes []string, force bool) ([]Change, error) {
 	// The names still to be found, each once: a name listed twice is found by the
 	// same file, so it needs one probe, not two. When none is left no directory
 	// is probed, and a directory seen before provides nothing it did not provide

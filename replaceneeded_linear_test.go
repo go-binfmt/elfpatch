@@ -175,6 +175,7 @@ func TestReplaceNeededMatchesPerMatchVersion(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			detach(c.f)
 			g := cloneFile(c.f)
+			orig := bytes.Clone(c.f.data)
 			wantCs, wantErr := oldReplaceNeeded(g, c.old, c.new)
 			gotCs, gotErr := c.f.ReplaceNeeded(c.old, c.new)
 			if errKind(gotErr) != errKind(wantErr) {
@@ -182,6 +183,14 @@ func TestReplaceNeededMatchesPerMatchVersion(t *testing.T) {
 			}
 			if !reflect.DeepEqual(gotCs, wantCs) {
 				t.Fatalf("changes %v, per-match version %v", gotCs, wantCs)
+			}
+			if wantErr != nil {
+				// The per-match version stops half applied; an edit is
+				// all-or-nothing now, so a refusal leaves the bytes untouched.
+				if !bytes.Equal(c.f.data, orig) {
+					t.Fatalf("refused edit changed data: %q, was %q", c.f.data, orig)
+				}
+				return
 			}
 			if !bytes.Equal(c.f.data, g.data) {
 				t.Fatalf("data %q, per-match version %q", c.f.data, g.data)

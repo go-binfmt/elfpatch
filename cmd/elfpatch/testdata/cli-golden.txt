@@ -491,13 +491,13 @@ elfpatch: ../../testdata/runpath-64le.elf: elfpatch: unrecognized OS ABI "nope"
 exit 1
 --- stdout
 --- stderr
-elfpatch: ../../testdata/runpath-64le.elf: elfpatch: execstack needs 1 bytes but the slot holds 0, and the file cannot be grown: no PT_GNU_STACK and no spare program header
+elfpatch: ../../testdata/runpath-64le.elf: elfpatch: execstack needs a program header, and none is free and the file cannot be grown: elfpatch: unsupported ELF feature: no section headers: growing needs them (a stripped or self-decompressing binary cannot be grown)
 --- output file: open $TMP/o16: no such file or directory
 === ["--set-execstack" "--output" "$TMP/o17" "../../testdata/runpath-64le.elf"]
 exit 1
 --- stdout
 --- stderr
-elfpatch: ../../testdata/runpath-64le.elf: elfpatch: execstack needs 1 bytes but the slot holds 0, and the file cannot be grown: no PT_GNU_STACK and no spare program header
+elfpatch: ../../testdata/runpath-64le.elf: elfpatch: execstack needs a program header, and none is free and the file cannot be grown: elfpatch: unsupported ELF feature: no section headers: growing needs them (a stripped or self-decompressing binary cannot be grown)
 --- output file: open $TMP/o17: no such file or directory
 === ["--no-default-lib" "--output" "$TMP/o18" "../../testdata/runpath-64le.elf"]
 exit 1

@@ -121,8 +121,10 @@ func TestBudgetsAreStartedOncePerCall(t *testing.T) {
 	if _, err := f.ShrinkRpath(nil); err != nil {
 		t.Fatal(err)
 	}
-	if *n != 1 {
-		t.Fatalf("ShrinkRpath made %d budgets, want 1 (SetRpath, SearchPath and Needed run inside it)", *n)
+	// Its two queries come before the transaction (a refusal there costs no
+	// transaction) and have a budget each; SetRpath runs inside the one of the edit.
+	if *n != 3 {
+		t.Fatalf("ShrinkRpath made %d budgets, want 3 (SearchPath, Needed, then the transaction's, which SetRpath shares)", *n)
 	}
 	*n = 0
 	if _, err := f.Needed(); err != nil || *n != 1 || f.bud != nil {

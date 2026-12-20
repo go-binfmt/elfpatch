@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (planned v0.10.0)
+## Unreleased (planned v0.11.0)
 
 - Bounds the work a hostile ELF file can cause, in the post-write verification
   and in the editor, with one budget (`max(8 units x file size, 1 MiB)`) per
@@ -11,13 +11,32 @@
   instead of a verification failure. `ShrinkRpath` probes have their own
   budget (`max(64 units x file size, 2^26)`, about 0.5 s of failing opens on
   fractal) and fail with `ErrTooMuchWork`, not `ErrCorrupt`. Refs #31.
-- `RemoveNeeded` and `RemoveRpath` find every match in one pass and compact the
-  dynamic table once (were: matches x entries; 78.6 s on a 16.8 MB file, now
+- `RemoveNeeded` finds every match in one pass (78.6 s on a 16.8 MB file, now
   0.24 s). `ShrinkRpath` probes each distinct needed name once per directory,
   charged per probe (40000 names x 1000001 directories: 18.5 s, now 1.0 s).
-  `syncSeg` charges its program-header scan.
+  `syncSeg` charges its program-header scan. The budget is taken at the start
+  of the transaction of each public edit (`begin`); a rolled back edit leaves
+  the `File` as it was, budget included.
 
-## Unreleased (planned v0.9.2)
+## v0.10.0
+
+- `SetExecStack` and `--set-execstack` / `--clear-execstack` on a file with no
+  PT_GNU_STACK and no spare PT_NULL no longer fail with ErrNoSpace: the program
+  header table is rewritten: the file gets a new PT_GNU_STACK and usually a new
+  PT_LOAD as well (to map the moved table), as patchelf does. The first PT_LOAD
+  is extended only in a file that has a PT_PHDR. An ET_EXEC with neither header
+  is still refused, because none can grow here.
+- Every public editing method is all-or-nothing: an edit that returns an error
+  leaves the File (bytes and parsed state) as it was. The undo journal is append-only (one record per
+  write, undone in reverse), so its cost does not depend on the order of the
+  offsets a file chooses; each edit writes each range a bounded number of times.
+  A panic that unwinds through an edit rolls the File back and is then raised
+  again to the caller.
+- `RemoveNeeded` and `RemoveRpath` remove all their matches in one compaction of
+  `.dynamic` (linear in the entries, not once per match); 8000 matches on a
+  208 KB file journal 128 KB.
+
+## v0.9.2
 
 - The `elfpatch` command imports `github.com/go-hamadryad/hamadryad/cobra` with a
   generated prebuilt command table (`cmd/elfpatch/zz_hamadryad_prebuilt.go`;

@@ -60,9 +60,15 @@ type NoSpaceError struct {
 	// Cause is why growth could not place the value either (no section
 	// headers, a layout patchelf refuses, ...); nil from the in-place editors.
 	Cause error
+	// Missing names what is short when it is not bytes in a slot (a program
+	// header for execstack); empty otherwise. Have and Need are then 0 and 1.
+	Missing string
 }
 
 func (e *NoSpaceError) Error() string {
+	if e.Missing != "" {
+		return fmt.Sprintf("elfpatch: %s needs %s, and none is free and the file cannot be grown: %v", e.Field, e.Missing, e.Cause)
+	}
 	if e.Cause != nil {
 		return fmt.Sprintf("elfpatch: %s needs %d bytes but the slot holds %d, and the file cannot be grown: %v", e.Field, e.Need, e.Have, e.Cause)
 	}
@@ -174,6 +180,7 @@ type File struct {
 	osabi         byte
 	stackFlags    uint32
 	stackFromNull bool
+	stackNew      bool // PT_GNU_STACK was added by growing the program header table
 	stackTaken    phdr // the PT_NULL entry that became PT_GNU_STACK, as it was (stackFromNull)
 
 	// Growth bookkeeping (phase 2). grown is set once an edit rewrote the
@@ -184,6 +191,8 @@ type File struct {
 	sections   []string            // sections an edit replaced (.interp, .dynstr, .dynamic)
 	renamed    map[string]string   // DT_NEEDED renames, for the version-needed check
 	readSpan   func(off, n uint64) // set while buildRefIndex walks: the file bytes the walk reads
+
+	tx *txState // the running edit's undo record, see File.begin
 }
 
 type rng struct{ off, end uint64 }
@@ -414,32 +423,15 @@ func (f *File) strAtB(b *refBudget, o uint64) (string, error) {
 // newBudget makes the budget of one operation; a test replaces it to hand an
 // operation a smaller one.
 var newBudget = func(size int) *refBudget {
-	return newRefBudget(size) //budgetgate:ok one budget per operation: meter calls it once per outermost edit, workBudget once per query
+	return newRefBudget(size) //budgetgate:ok one budget per operation: begin calls it once per outermost edit, workBudget once per query
 }
 
-// meter starts the budget of one public edit and returns the function that ends
-// it. The scope is the CALL: an edit started inside an edit (ShrinkRpath calls
-// SetRpath) spends the budget of the outer one, and the next call starts afresh,
-// so a run of a thousand edits is not refused for its length, while each edit is
-// bounded by its own input. Growth (adopt) hands the same budget to the grown
-// File: it does not refill it.
-func (f *File) meter() meterEnd {
-	if f.bud != nil {
-		return meterEnd{}
-	}
-	f.bud = newBudget(len(f.data))
-	return meterEnd{f}
-}
-
-// meterEnd ends the budget a meter started; a value, not a closure, so a call
-// allocates nothing beyond the budget itself. The zero value ends nothing.
-type meterEnd struct{ f *File }
-
-func (m meterEnd) done() {
-	if m.f != nil {
-		m.f.bud = nil
-	}
-}
+// The budget of a public edit is started by File.begin (tx.go), once per
+// outermost call: an edit started inside an edit (ShrinkRpath calls SetRpath)
+// spends the budget of the outer one, and the next call starts afresh, so a run
+// of a thousand edits is not refused for its length, while each edit is bounded
+// by its own input. Growth (adopt) hands the same budget to the grown File: it
+// does not refill it.
 
 // workBudget is the budget the current work is charged to: the running edit's,
 // or, for a query made outside any edit, a new one that belongs to that query

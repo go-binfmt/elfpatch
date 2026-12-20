@@ -189,7 +189,7 @@ func TestRefusals(t *testing.T) {
 func TestAbiRefusals(t *testing.T) {
 	dir := t.TempDir()
 	noSlot := filepath.Join(dir, "noslot")
-	img := elfgen.BuildLayout(elfgen.LSpec{Class: 64, Interp: "/lib/ld.so", Needed: []string{"libc.so.6"}, Rpath: "/opt/x"})
+	img := elfgen.BuildLayout(elfgen.LSpec{Class: 64, Exec: true, Interp: "/lib/ld.so", Needed: []string{"libc.so.6"}, Rpath: "/opt/x"})
 	if err := os.WriteFile(noSlot, img, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -199,8 +199,10 @@ func TestAbiRefusals(t *testing.T) {
 		file string
 		want string
 	}{
-		{[]string{"--set-execstack"}, noSlot, "no PT_GNU_STACK"},
-		{[]string{"--clear-execstack"}, noSlot, "no PT_GNU_STACK"},
+		// an executable with no PT_GNU_STACK, no spare slot and nothing else to
+		// replace: the table cannot be grown (patchelf asserts here)
+		{[]string{"--set-execstack"}, noSlot, "execstack needs"},
+		{[]string{"--clear-execstack"}, noSlot, "execstack needs"},
 		{[]string{"--no-default-lib"}, p, "no section headers"},
 		{[]string{"--add-debug-tag"}, p, "no section headers"},
 	} {

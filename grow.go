@@ -22,14 +22,19 @@ func (f *File) adopt(data []byte) error {
 		return fmt.Errorf("%w: the grown image does not parse: %v", ErrVerify, err)
 	}
 	g.allowed, g.touched, g.closer = f.allowed, f.touched, f.closer
-	g.osabi, g.stackFlags, g.stackFromNull = f.osabi, f.stackFlags, f.stackFromNull
+	g.osabi, g.stackFlags, g.stackFromNull, g.stackNew = f.osabi, f.stackFlags, f.stackFromNull, f.stackNew
 	g.stackTaken = f.stackTaken
 	g.forcedPage, g.renamed, g.sections = f.forcedPage, f.renamed, f.sections
 	g.grown = true
-	// The budget of the running edit goes on: growth is metered by what the edit
-	// has spent, it does not get a new one.
+	// The budget of the running edit goes on: the growth spends what the edit has
+	// left, it is not refilled (a refill per growth would let one call spend
+	// without bound). A rollback restores the budget as it was at begin.
 	g.bud = f.bud
+	g.tx = f.tx
 	*f = *g
+	if afterWrite != nil {
+		afterWrite() // the swap is a write of the whole image, for the tests that fail an edit after one
+	}
 	return nil
 }
 
@@ -37,6 +42,10 @@ func (f *File) adopt(data []byte) error {
 // replaced sections. sections names the sections the edit replaces, for the
 // verifier.
 func (f *File) relayout(sections []string, edit func(l *layout)) error {
+	// The layout reads f.data in place and copies it before its first write
+	// (layout.own), so a refused edit leaves f.data byte for byte as it was
+	// without a second copy of the file. The File-level state is covered by
+	// the transaction of the public method (File.begin).
 	l, err := loadLayout(f.data, f.forcedPage)
 	if err != nil {
 		return err
@@ -64,6 +73,12 @@ func growErr(field string, have, need uint64, shared bool, cause error) error {
 		return fmt.Errorf("%w: another name points into the %s string, and the file cannot be grown: %v", ErrAmbiguous, field, cause)
 	}
 	return &NoSpaceError{Field: field, Have: have, Need: need, Cause: cause}
+}
+
+// growMissingErr is the refusal for an edit that needs a whole entry (a program
+// header) rather than bytes in a slot, and could not grow the file to get it.
+func growMissingErr(field, missing string, cause error) error {
+	return &NoSpaceError{Field: field, Have: 0, Need: 1, Cause: cause, Missing: missing}
 }
 
 // appendStrings appends NUL-terminated strings to the string section and
@@ -135,6 +150,7 @@ func (l *layout) prependDynamic(ents []dynNew) {
 
 // putDynVal sets the value of the dynamic entry at file offset at in the image.
 func (f *File) putDynVal(l *layout, at, v uint64) {
+	l.own()
 	l.ww(l.data[at+l.word():], v)
 }
 
@@ -151,6 +167,24 @@ func (f *File) needsDyn() error {
 		return ErrNoDynamic
 	}
 	return nil
+}
+
+// addStack adds a PT_GNU_STACK header to a file with none and no spare PT_NULL,
+// as patchelf does (modifyExecstack ends in rewriteSections(true)): the program
+// header table is rewritten: the file gets a new PT_GNU_STACK and usually a new
+// PT_LOAD as well, which the layout rewrite makes room for.
+func (f *File) addStack(old string, flags uint32) ([]Change, error) {
+	err := f.relayout(nil, func(l *layout) {
+		l.ph = append(l.ph, phdr{typ: ptGnuStack, flags: flags, align: 1})
+		l.setPhnum(len(l.ph))
+		l.force = true
+	})
+	if err != nil {
+		return nil, growMissingErr("execstack", "a program header", err)
+	}
+	f.stackFlags, f.stackNew = flags, true
+	f.touched |= tStack
+	return []Change{{"execstack", old, f.ExecStack()}}, nil
 }
 
 // growInterpreter replaces .interp by a larger section.
@@ -197,8 +231,8 @@ func (f *File) addStringTag(tag int64, value string) error {
 // is overwritten in place when it fits and nothing else points at it; otherwise
 // it is appended to .dynstr, and a library with no DT_SONAME gets one at the
 // top of .dynamic.
-func (f *File) SetSoname(value string) ([]Change, error) {
-	defer f.meter().done()
+func (f *File) SetSoname(value string) (_ []Change, err error) {
+	defer f.begin()(&err)
 	if hasNUL(value) {
 		return nil, fmt.Errorf("elfpatch: invalid soname %q", value)
 	}
@@ -246,8 +280,8 @@ func (f *File) SetSoname(value string) ([]Change, error) {
 // names are sorted and de-duplicated, appended to .dynstr, and the entries go
 // at the TOP of .dynamic (so they are searched first). A name already needed
 // is added again, as patchelf does.
-func (f *File) AddNeeded(libs ...string) ([]Change, error) {
-	defer f.meter().done()
+func (f *File) AddNeeded(libs ...string) (_ []Change, err error) {
+	defer f.begin()(&err)
 	set := slices.Clone(libs)
 	slices.Sort(set)
 	set = slices.Compact(set)
@@ -262,7 +296,7 @@ func (f *File) AddNeeded(libs ...string) ([]Change, error) {
 	if err := f.needsDyn(); err != nil {
 		return nil, err
 	}
-	err := f.relayout([]string{".dynstr", ".dynamic"}, func(l *layout) {
+	err = f.relayout([]string{".dynstr", ".dynamic"}, func(l *layout) {
 		offs := l.appendStrings(".dynstr", set)
 		// patchelf's addNeeded reserves one byte more than the names need; the
 		// same size keeps the layouts identical.
@@ -287,8 +321,8 @@ func (f *File) AddNeeded(libs ...string) ([]Change, error) {
 // AddRpath appends dirs to the search path, like patchelf --add-rpath: the new
 // value is "old:dirs" (or just dirs when there is none), and it is set as
 // SetRpath sets it, so a file with no entry gets a DT_RUNPATH.
-func (f *File) AddRpath(dirs string, force bool) ([]Change, error) {
-	defer f.meter().done()
+func (f *File) AddRpath(dirs string, force bool) (_ []Change, err error) {
+	defer f.begin()(&err)
 	if err := f.needsDyn(); err != nil {
 		return nil, err
 	}
@@ -376,6 +410,7 @@ func (f *File) growReplace(old, new string, idx []int) error {
 				o = l.appendStrings(".dynstr", []string{new})[0]
 				added[new] = o
 			}
+			l.own()
 			l.order.PutUint32(l.data[vAt[k]:], uint32(o)) // vn_file is a u32; o < 2 GiB
 		}
 	})

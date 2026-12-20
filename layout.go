@@ -118,6 +118,7 @@ type layout struct {
 	machine uint16
 	etype   uint16
 	data    []byte
+	owned   bool // data is this layout's own image; until then it aliases the caller's, read-only (see own)
 	ph      []phdr
 	sh      []shdr
 	names   []byte // .shstrtab
@@ -128,6 +129,7 @@ type layout struct {
 	nameMemo map[uint32]string // secName by name offset: the string table is never edited
 	bud      *refBudget        // the work verification may spend on this image, see budget
 	metered  bool              // every secName is charged its length: set while verifying
+	force    bool              // rewrite the tables although no section is replaced (patchelf rewriteSections(true))
 }
 
 // budget is the one budget of this image: every reference, section name,
@@ -257,17 +259,39 @@ func (l *layout) atShstrndx() int {
 	return 62
 }
 
-func (l *layout) phoff() uint64     { return l.rw(l.data[l.atPhoff():]) }
-func (l *layout) shoff() uint64     { return l.rw(l.data[l.atShoff():]) }
-func (l *layout) setPhoff(v uint64) { l.ww(l.data[l.atPhoff():], v) }
-func (l *layout) setShoff(v uint64) { l.ww(l.data[l.atShoff():], v) }
-func (l *layout) shstrndx() int     { return int(l.order.Uint16(l.data[l.atShstrndx():])) }
-func (l *layout) setShstrndx(i int) { l.order.PutUint16(l.data[l.atShstrndx():], uint16(i)) }
+// own makes the image this layout's own. A layout built over the caller's
+// bytes (relayout, so that an edit that is refused costs no copy of the file)
+// reads them in place and copies them the first time it has to write: a
+// refused edit therefore never touches the caller's image. grow and shiftFile
+// build a new image anyway, and mark it owned.
+func (l *layout) own() {
+	if !l.owned {
+		l.data = slices.Clone(l.data)
+		l.owned = true
+	}
+}
+
+func (l *layout) phoff() uint64 { return l.rw(l.data[l.atPhoff():]) }
+func (l *layout) shoff() uint64 { return l.rw(l.data[l.atShoff():]) }
+func (l *layout) setPhoff(v uint64) {
+	l.own()
+	l.ww(l.data[l.atPhoff():], v)
+}
+func (l *layout) setShoff(v uint64) {
+	l.own()
+	l.ww(l.data[l.atShoff():], v)
+}
+func (l *layout) shstrndx() int { return int(l.order.Uint16(l.data[l.atShstrndx():])) }
+func (l *layout) setShstrndx(i int) {
+	l.own()
+	l.order.PutUint16(l.data[l.atShstrndx():], uint16(i))
+}
 
 func (l *layout) setPhnum(n int) {
 	if n > 0xfffe {
 		l.fail("too many program headers (%d)", n)
 	}
+	l.own()
 	l.order.PutUint16(l.data[l.atPhnum():], uint16(n))
 }
 
@@ -529,7 +553,14 @@ func (l *layout) grow(n uint64) {
 	}
 	d := make([]byte, n)
 	copy(d, l.data)
-	l.data = d
+	l.data, l.owned = d, true
+}
+
+// secBytesW is secBytes for a caller that writes through the result.
+func (l *layout) secBytesW(s shdr) []byte {
+	b := l.secBytes(s)
+	l.own()
+	return l.secBytes(s)[:len(b)]
 }
 
 func (l *layout) checkOff(off, size uint64) {
@@ -607,7 +638,7 @@ func (l *layout) shiftFile(extraPages, startOffset, extraBytes uint64) {
 	d := make([]byte, oldSize+shift)
 	copy(d, l.data[:startOffset])
 	copy(d[startOffset+shift:], l.data[startOffset:])
-	l.data = d
+	l.data, l.owned = d, true
 
 	l.setPhoff(l.ehsize())
 	if l.shoff() >= startOffset {
@@ -697,6 +728,7 @@ func (l *layout) writeReplacedSections(curOff, startAddr, startOffset uint64) {
 		if s.typ != shtNobits {
 			l.checkOff(s.off, s.size)
 			l.spend(s.size) // overlapping sections are clobbered once each
+			l.own()
 			clear(l.data[s.off : s.off+s.size])
 			for j := s.off; j < s.off+s.size; j++ {
 				l.data[j] = 'Z'
@@ -713,6 +745,7 @@ func (l *layout) writeReplacedSections(curOff, startAddr, startOffset uint64) {
 		}
 		orig := *s
 		l.checkOff(curOff, uint64(len(content)))
+		l.own()
 		copy(l.data[curOff:], content)
 		s.off = curOff
 		s.addr = startAddr + (curOff - startOffset)
@@ -762,7 +795,7 @@ func (l *layout) writeReplacedSections(curOff, startAddr, startOffset uint64) {
 }
 
 func (l *layout) rewriteSections() {
-	if len(l.repl) == 0 {
+	if len(l.repl) == 0 && !l.force {
 		return
 	}
 	switch l.etype {
@@ -973,6 +1006,7 @@ func (l *layout) rewriteSectionsExecutable() {
 		l.sortShdrs()
 		for i := 1; i < len(l.sh); i++ {
 			at := shoffNew + uint64(i)*l.shentsize()
+			l.own()
 			l.putShdr(l.data[at:at+l.shentsize()], l.sh[i])
 		}
 	}
@@ -1055,6 +1089,7 @@ func (l *layout) rewriteSectionsExecutable() {
 	if startOffset < curOff || startOffset > uint64(len(l.data)) {
 		l.fail("section offsets are inconsistent with file size")
 	}
+	l.own()
 	clear(l.data[curOff:startOffset])
 
 	l.writeReplacedSections(curOff, headerBase, 0)
@@ -1162,6 +1197,7 @@ func (l *layout) rewriteHeaders(phdrAddress uint64) {
 	l.sortPhdrs()
 	pe := l.phentsize()
 	l.checkOff(l.phoff(), uint64(len(l.ph))*pe)
+	l.own()
 	for i, p := range l.ph {
 		at := l.phoff() + uint64(i)*pe
 		l.putPhdr(l.data[at:at+pe], p)
@@ -1191,7 +1227,7 @@ func (l *layout) addrOf(names ...string) (uint64, bool) {
 }
 
 func (l *layout) fixDynamic(dyn shdr) {
-	b := l.secBytes(dyn)
+	b := l.secBytesW(dyn)
 	ent := l.dynEntSize()
 	w := l.word()
 	// Each lookup scans the section headers: it is made once per tag, not once per
@@ -1319,7 +1355,7 @@ func (l *layout) remapSymbols() {
 			continue
 		}
 		seen[[2]uint64{s.off, s.size}] = true
-		b := l.secBytes(s)
+		b := l.secBytesW(s)
 		// Shifted headers overlap without being equal: charge each table its
 		// bytes, so overlap beyond the budget is refused before it is walked.
 		l.spend(uint64(len(b)))

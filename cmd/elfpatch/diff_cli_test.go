@@ -92,7 +92,10 @@ type cliCase struct {
 	// patchelf, so a difference cannot change unnoticed; refuses states that
 	// elfpatch exits non-zero and leaves "f" byte for byte as it was.
 	pinElf, pinRef string
-	refuses        bool
+	// maxDiff, when positive, bounds how many bytes of "f" may differ
+	// between the two tools in a differs case (and requires equal sizes).
+	maxDiff int
+	refuses bool
 }
 
 // dynReads is the dynamic section as debug/elf reads it, so a byte-order slip
@@ -273,11 +276,18 @@ func abiCases() []cliCase {
 			cs = append(cs,
 				cliCase{name: "print-execstack wins over set " + tag, spec: mk(func(s *elfgen.LSpec) { s.Stack = 6 }), args: []string{"--set-execstack", "--print-execstack", "{f}"}, sameBytes: []string{"f"}},
 				cliCase{name: "print-execstack, no PT_GNU_STACK " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--print-execstack", "{f}"}},
-				// patchelf always adds a program header when there is none (it
-				// grows or moves the file); elfpatch reuses a spare PT_NULL, or
-				// refuses.  Compared through --print-execstack, not through bytes.
-				cliCase{name: "set-execstack, no PT_GNU_STACK, no spare slot " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--set-execstack", "{f}"}, sameBytes: []string{"f"}, refuses: true, differs: "no PT_GNU_STACK and no spare PT_NULL: patchelf adds a program header, elfpatch refuses", pinRef: "execstack: X\n"},
-				cliCase{name: "clear-execstack, no PT_GNU_STACK, no spare slot " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--clear-execstack", "{f}"}, sameBytes: []string{"f"}, refuses: true, differs: "no PT_GNU_STACK and no spare PT_NULL: patchelf adds a program header, elfpatch refuses", pinRef: "execstack: -\n"},
+				// no PT_GNU_STACK and no spare slot: both grow the program header
+				// table, to the same layout.  The one difference is the size of
+				// the first PT_LOAD (the one that maps the headers): elfpatch
+				// extends it to cover the grown table, patchelf leaves it short
+				// of the new last header (4 bytes: p_filesz and p_memsz).
+				cliCase{name: "set-execstack, no PT_GNU_STACK, no spare slot " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--set-execstack", "{f}"}, sameBytes: []string{"f"}, maxDiff: 4, differs: "patchelf leaves the headers' PT_LOAD short of the grown table"},
+				// No ET_EXEC case here: patchelf asserts at
+				// rewriteSectionsExecutable (patchelf.cc:1086) in a build with
+				// asserts and does something undefined in a Release one (the CI
+				// oracle), so there is no stable reference answer. elfpatch's
+				// refusal is pinned by TestAbiRefusals.
+				cliCase{name: "clear-execstack, no PT_GNU_STACK, no spare slot " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--clear-execstack", "{f}"}, sameBytes: []string{"f"}, maxDiff: 4, differs: "patchelf leaves the headers' PT_LOAD short of the grown table"},
 				// no-default-lib, add-debug-tag
 				cliCase{name: "no-default-lib, DT_FLAGS_1 present " + tag, spec: mk(func(s *elfgen.LSpec) { s.FlagsOne = 0x1 }), args: []string{"--no-default-lib", "{f}"}},
 				cliCase{name: "no-default-lib, already set " + tag, spec: mk(func(s *elfgen.LSpec) { s.FlagsOne = 0x801 }), args: []string{"--no-default-lib", "{f}"}},
@@ -467,6 +477,29 @@ func TestDifferentialCLI(t *testing.T) {
 				if c.pinRef != "" && !strings.Contains(p.reads["f"], c.pinRef) {
 					t.Errorf("patchelf leaves %q, want it to contain %q", p.reads["f"], c.pinRef)
 				}
+				if c.maxDiff > 0 {
+					a, b := p.bytes["f"], e.bytes["f"]
+					if len(a) != len(b) {
+						t.Errorf("sizes differ: patchelf %d, elfpatch %d", len(a), len(b))
+					} else {
+						n := 0
+						// The bytes that differ must be the first PT_LOAD's
+						// p_filesz and p_memsz (elfpatch extends it over the grown
+						// table, patchelf leaves it short), nothing else.
+						lo, hi := firstLoadSizeFields(t, a)
+						for i := range a {
+							if a[i] != b[i] {
+								n++
+								if i < lo || i >= hi {
+									t.Errorf("byte %d differs, outside the first PT_LOAD's p_filesz/p_memsz [%d,%d)", i, lo, hi)
+								}
+							}
+						}
+						if n == 0 || n > c.maxDiff {
+							t.Errorf("%d bytes differ, want 1..%d", n, c.maxDiff)
+						}
+					}
+				}
 				if c.refuses {
 					if e.ok {
 						t.Errorf("elfpatch succeeded, want a refusal")
@@ -502,4 +535,31 @@ func TestDifferentialCLI(t *testing.T) {
 		ran++
 	}
 	t.Logf("CLI differential lane: %d argument vectors compared against %s", ran, refVersion)
+}
+
+// firstLoadSizeFields returns the file range [lo,hi) spanning p_filesz and
+// p_memsz of the first PT_LOAD program header of img.
+func firstLoadSizeFields(t *testing.T, img []byte) (lo, hi int) {
+	t.Helper()
+	f, err := elf.NewFile(bytes.NewReader(img))
+	if err != nil {
+		t.Fatalf("firstLoadSizeFields: %v", err)
+	}
+	var phoff, phentsize int
+	var filesz, memsz, width int
+	if f.Class == elf.ELFCLASS64 {
+		phoff, phentsize = int(f.ByteOrder.Uint64(img[32:])), int(f.ByteOrder.Uint16(img[54:]))
+		filesz, memsz, width = 32, 40, 8
+	} else {
+		phoff, phentsize = int(f.ByteOrder.Uint32(img[28:])), int(f.ByteOrder.Uint16(img[42:]))
+		filesz, memsz, width = 16, 20, 4
+	}
+	for i, p := range f.Progs {
+		if p.Type == elf.PT_LOAD {
+			base := phoff + i*phentsize
+			return base + filesz, base + memsz + width
+		}
+	}
+	t.Fatalf("firstLoadSizeFields: no PT_LOAD")
+	return 0, 0
 }
