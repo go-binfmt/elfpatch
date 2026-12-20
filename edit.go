@@ -830,16 +830,16 @@ func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change,
 	if err != nil {
 		return nil, err
 	}
-	return f.atomic(func() ([]Change, error) {
-		return f.shrinkRpath(cur, allowedPrefixes, force)
-	})
-}
-
-func (f *File) shrinkRpath(cur string, allowedPrefixes []string, force bool) ([]Change, error) {
 	needed, err := f.Needed()
 	if err != nil {
 		return nil, err
 	}
+	return f.atomic(func() ([]Change, error) {
+		return f.shrinkRpath(cur, needed, allowedPrefixes, force)
+	})
+}
+
+func (f *File) shrinkRpath(cur string, needed, allowedPrefixes []string, force bool) ([]Change, error) {
 	found := make([]bool, len(needed))
 	var keep strings.Builder
 	appendDir := func(d string) {
