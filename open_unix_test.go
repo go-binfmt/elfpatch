@@ -185,3 +185,59 @@ func TestOutputToAFifoFailures(t *testing.T) {
 		intact(t, fifo, dir)
 	})
 }
+
+// The image of a write-through lives in a temp file that is never the output:
+// it keeps the mode CreateTemp gave it (0600) and does not take the input's,
+// which could expose a setuid or world-readable copy of the image.
+func TestWriteThroughTempFileKeepsItsPrivateMode(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "in")
+	if err := os.WriteFile(src, elfgen.Build(spec(variants[0])), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tmpdir := t.TempDir()
+	t.Setenv("TMPDIR", tmpdir)
+	var seen []os.FileMode
+	real := openOutput
+	t.Cleanup(func() { openOutput = real })
+	openOutput = func(dest string) (*os.File, error) {
+		ms, _ := filepath.Glob(filepath.Join(tmpdir, ".elfpatch-*"))
+		for _, m := range ms {
+			if st, err := os.Stat(m); err == nil {
+				seen = append(seen, st.Mode().Perm())
+			}
+		}
+		return real(dest)
+	}
+	if _, err := SetRpath(src, "/e", false, Options{Output: os.DevNull}); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || seen[0] != 0o600 {
+		t.Fatalf("temp file modes during the write-through: %v, want [-rw-------]", seen)
+	}
+}
+
+// A temp file that cannot be given the input's mode fails the write, leaves
+// the output as it was and no temp file behind.
+func TestWriteFailsWhenTheTempFileCannotTakeTheMode(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "in")
+	if err := os.WriteFile(src, elfgen.Build(spec(variants[0])), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out")
+	real := chmodTemp
+	t.Cleanup(func() { chmodTemp = real })
+	boom := errors.New("chmod refused")
+	chmodTemp = func(*os.File, os.FileMode) error { return boom }
+	if _, err := SetRpath(src, "/e", false, Options{Output: out}); !errors.Is(err, boom) {
+		t.Fatalf("got %v, want the chmod failure", err)
+	}
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != 1 { // in only: no output, no temp file
+		t.Fatal(ents)
+	}
+}
