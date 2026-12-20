@@ -605,6 +605,9 @@ func (f *File) SetRpath(value string, force bool) (_ []Change, err error) {
 			return nil, fmt.Errorf("%w: adding one needs growth: %v", ErrNoRpath, err)
 		}
 		f.touched |= tRpath | tRunpath
+		if afterRpathAdd != nil {
+			afterRpathAdd(f)
+		}
 		got, _, err := f.SearchPath()
 		if err != nil {
 			return nil, err // a refusal (the budget) is reported as it is, not as a mismatch
@@ -703,6 +706,10 @@ func (f *File) SetRpath(value string, force bool) (_ []Change, err error) {
 // read-back checks of SetRpath, so a test can damage the result and see them
 // refuse it.
 var afterRpathWrite func(f *File, idx int)
+
+// afterRpathAdd is a test seam: it runs on the image of a SetRpath that added
+// the entry, just before the search path is read back.
+var afterRpathAdd func(f *File)
 
 // RemoveRpath deletes the DT_RPATH/DT_RUNPATH entry (patchelf --remove-rpath)
 // by shifting the later dynamic entries down. No entry is not an error.
