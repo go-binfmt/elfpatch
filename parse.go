@@ -167,6 +167,7 @@ type File struct {
 	osabi         byte
 	stackFlags    uint32
 	stackFromNull bool
+	stackTaken    phdr // the PT_NULL entry that became PT_GNU_STACK, as it was (stackFromNull)
 
 	// Growth bookkeeping (phase 2). grown is set once an edit rewrote the
 	// layout: data is then a new image, and the verifier judges it by
@@ -284,7 +285,10 @@ func Parse(data []byte) (*File, error) {
 			p.paddr = f.Order.Uint64(b[24:])
 			p.filesz, p.memsz = f.Order.Uint64(b[32:]), f.Order.Uint64(b[40:])
 		}
-		if p.filesz > 0 && !inRange(p.off, p.filesz, n) {
+		// elf(5): a PT_NULL entry is unused and its other members' values are
+		// undefined, so its offset and size are never read as a range. Nothing
+		// below, in the layout or in the verifier may use one as such.
+		if p.typ != ptNull && p.filesz > 0 && !inRange(p.off, p.filesz, n) {
 			return nil, fmt.Errorf("%w: %w", ErrSegmentRange, corrupt("program header %d: [%d,+%d) outside file of %d bytes", i, p.off, p.filesz, n))
 		}
 		f.progs = append(f.progs, p)

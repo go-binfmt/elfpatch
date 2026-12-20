@@ -104,12 +104,15 @@ func TestProgsIsACopy(t *testing.T) {
 }
 
 // FuzzProgs: whatever Parse accepts, every segment with file content lies
-// inside the image, and the accessor never panics.
+// inside the image (a PT_NULL entry is unused and exempt), and the accessor
+// never panics.
 func FuzzProgs(f *testing.F) {
 	seed := []Prog{{Type: 1, Off: 0x100, Vaddr: 1, Paddr: 2, Filesz: 0x20, Memsz: 0x40}}
 	for _, class := range []int{32, 64} {
 		f.Add(mkProgs(class, binary.LittleEndian, 40, 0x1000, seed, 0x200))
 		f.Add(mkProgs(class, binary.BigEndian, 8, 0x1000, seed, 0x200))
+		// A PT_NULL whose range is junk is accepted; every other kind is not.
+		f.Add(mkProgs(class, binary.LittleEndian, 62, 0, []Prog{{Type: 0, Off: 0xfffffff0, Filesz: 0xfffffff0, Memsz: 1}, seed[0]}, 0x200))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		file, err := Parse(data)
@@ -117,7 +120,7 @@ func FuzzProgs(f *testing.F) {
 			return
 		}
 		for i, p := range file.Progs() {
-			if p.Filesz > 0 && !inRange(p.Off, p.Filesz, uint64(len(data))) {
+			if p.Type != 0 && p.Filesz > 0 && !inRange(p.Off, p.Filesz, uint64(len(data))) {
 				t.Fatalf("segment %d [%d,+%d) outside %d bytes", i, p.Off, p.Filesz, len(data))
 			}
 		}
