@@ -118,6 +118,65 @@ func TestRemoveNeededOfManyEntriesIsBudgeted(t *testing.T) {
 	wantMsg(t, err, ErrCorrupt, "budget")
 }
 
+// Each charge of the File budget refuses when the units are gone, and does not
+// when they are there: the strings read (terminated or not), the removal of an
+// entry, and the probes of ShrinkRpath.
+func TestFileChargesRefuseWhenTheBudgetIsSpent(t *testing.T) {
+	open := func(t *testing.T) *File {
+		t.Helper()
+		img := elfgen.BuildLayout(elfgen.LSpec{
+			Interp: "/lib64/ld-linux-x86-64.so.2", Needed: []string{"libc.so.6"}, Rpath: "/x",
+		})
+		f, err := Open(writeImage(t, img))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	spent := func() *refBudget { return &refBudget{left: 3, max: 3} }
+
+	t.Run("terminated string", func(t *testing.T) {
+		f := open(t)
+		f.bud = spent()
+		_, err := f.Needed()
+		wantMsg(t, err, ErrCorrupt, "budget")
+	})
+	t.Run("unterminated string", func(t *testing.T) {
+		img := elfgen.BuildLayout(elfgen.LSpec{
+			Interp: "/lib64/ld-linux-x86-64.so.2", Needed: []string{"libc.so.6"}, Rpath: "/x",
+		})
+		ef, err := elf.NewFile(bytes.NewReader(img))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ds := ef.Section(".dynstr")
+		copy(img[ds.Offset:ds.Offset+ds.Size], bytes.Repeat([]byte{'a'}, int(ds.Size)))
+		f, err := Open(writeImage(t, img))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		f.bud = spent()
+		_, err = f.strAt(0)
+		wantMsg(t, err, ErrCorrupt, "budget")
+		f.bud = nil
+		_, err = f.strAt(0)
+		wantMsg(t, err, ErrCorrupt, "unterminated")
+	})
+	t.Run("removal of an entry", func(t *testing.T) {
+		f := open(t)
+		f.bud = spent()
+		wantMsg(t, f.removeDyn(0), ErrCorrupt, "budget")
+	})
+	t.Run("rpath probes", func(t *testing.T) {
+		f := open(t)
+		f.bud = spent()
+		_, err := f.ShrinkRpath(nil)
+		wantMsg(t, err, ErrCorrupt, "budget")
+	})
+}
+
 // Ordinary overlap stays cheap and accepted: a file whose section headers share
 // one symbol table, a few of them, is edited as before.
 func TestOrdinaryOverlapIsStillAccepted(t *testing.T) {
