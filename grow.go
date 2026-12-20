@@ -23,6 +23,7 @@ func (f *File) adopt(data []byte) error {
 	}
 	g.allowed, g.touched, g.closer = f.allowed, f.touched, f.closer
 	g.osabi, g.stackFlags, g.stackFromNull = f.osabi, f.stackFlags, f.stackFromNull
+	g.stackTaken = f.stackTaken
 	g.forcedPage, g.renamed, g.sections = f.forcedPage, f.renamed, f.sections
 	g.grown = true
 	*f = *g

@@ -75,7 +75,10 @@ Command-line behaviours taken from patchelf 0.19.3, checked against it by the
   `--output` alone) the input is still copied to the output, atomically, keeping
   its mode and verified like any other write. `--dry-run` writes nothing. A
   symlink at the output path is written through, as patchelf does: the link
-  stays and the file it points to is replaced (a dangling link is replaced).
+  stays and the file it points to is replaced. **A dangling link differs from
+  patchelf**: patchelf creates the link's target and keeps the link, elfpatch
+  replaces the link by a regular file. When the target cannot be created
+  (missing directory, link loop) patchelf exits 1 and elfpatch exits 0.
   An existing FIFO or device node (such as `/dev/null`) at the output path is
   written through, as patchelf does, and is never replaced by a regular file;
   nothing is created beside it (the image is verified in a temp file of the
@@ -100,7 +103,13 @@ Every in-place write goes through the same checks:
 * **Parse by program headers** (`PT_INTERP`, `PT_DYNAMIC`, `PT_LOAD`), 32/64-bit,
   both byte orders; works on stripped files with no section headers. Every
   offset and size is checked against the file length without overflowing
-  `uint64`, and the whole file is capped at 2 GiB so it is safe on 32-bit.
+  `uint64`, and the whole file is capped at 2 GiB so it is safe on 32-bit. A
+  `PT_NULL` entry is unused (elf(5): its other members are undefined), so its
+  offset and size are not checked and not shifted by a growth. The verifier
+  does not read them as a range, but it compares the `PT_NULL` entries as a
+  multiset (a growth reorders the table by `p_paddr`), so a lost or altered
+  entry still fails the post-write check; the same range on any other kind
+  of segment is refused.
 * **Shared strings are never overwritten.** Linkers merge string tails in
   `.dynstr`. Zero-padding a slot that another name points into (a `DT_NEEDED`, a
   `.dynsym` name, a version need/definition) would corrupt that name, so such
