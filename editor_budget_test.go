@@ -1,0 +1,129 @@
+package elfpatch
+
+import (
+	"bytes"
+	"debug/elf"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-binfmt/elfpatch/internal/elfgen"
+)
+
+// The editor is held to the same per-image budget as the verifier: a loop whose
+// count comes from the file and whose body reads file-controlled data is charged.
+// The documents below hit one loop each, with entries that are not identical.
+
+// fillDynamic overwrites the spare entries of .dynamic (all but the last, which
+// stays a DT_NULL) with tag and, as value, the value of the first entry that
+// has valueOf as its tag.
+func fillDynamic(t *testing.T, img []byte, tag, valueOf uint64) []byte {
+	t.Helper()
+	ef, err := elf.NewFile(bytes.NewReader(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := ef.Section(".dynamic")
+	if s == nil {
+		t.Fatal("no .dynamic")
+	}
+	out := bytes.Clone(img)
+	n := int(s.Size / 16)
+	val, first := uint64(0), -1
+	for i := 0; i < n; i++ {
+		e := out[int(s.Offset)+16*i:]
+		tg := hle.Uint64(e)
+		if tg == 0 && first < 0 {
+			first = i
+		}
+		if tg == valueOf && tg != 0 && val == 0 {
+			val = hle.Uint64(e[8:])
+		}
+	}
+	if first < 0 || first >= n-1 {
+		t.Fatalf("no spare dynamic entry (first %d of %d)", first, n)
+	}
+	for i := first; i < n-1; i++ {
+		e := out[int(s.Offset)+16*i:]
+		hle.PutUint64(e, tag)
+		hle.PutUint64(e[8:], val)
+	}
+	return out
+}
+
+func writeImage(t *testing.T, img []byte) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "x.so")
+	if err := os.WriteFile(p, img, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A .dynamic that repeats DT_GNU_HASH 20000 times, over 32000 section headers
+// of a type nobody reads, which the verifier accepts: fixDynamic looks the tag
+// up once, not once per entry (20000 x 32000 visits otherwise), so the edit
+// finishes in a few headers' time.
+func TestFixDynamicRepeatedTagIsOneScan(t *testing.T) {
+	img := hostileELFWith(elfgen.LSpec{
+		Interp: "/lib64/ld-linux-x86-64.so.2", Needed: []string{"libc.so.6"},
+		Rpath: "/x", Notes: true, FreeDyn: 20000,
+	}, "tiny", 4<<20, 32000)
+	img = fillDynamic(t, img, 0x6ffffef5, 0)
+	p := writeImage(t, img)
+	start := time.Now()
+	_, err := SetRpath(p, "/"+strings.Repeat("z", 300), false, Options{})
+	d := time.Since(start)
+	t.Logf("SetRpath over 20000 repeated tags and 32000 headers: %v, err %v", d, err)
+	if d > 5*time.Second {
+		t.Fatalf("took %v: the lookup is made per entry", d)
+	}
+}
+
+// 8000 DT_NEEDED entries naming one 100 KB string: each reads it, so the reads
+// are charged and the work is refused at the budget, not made in full.
+func TestDynstrReadsOfOneLongStringAreBudgeted(t *testing.T) {
+	long := strings.Repeat("n", 100_000)
+	img := elfgen.BuildLayout(elfgen.LSpec{
+		Interp: "/lib64/ld-linux-x86-64.so.2", Needed: []string{long},
+		Rpath: "/x", FreeDyn: 8000,
+	})
+	img = fillDynamic(t, img, 1, 1)
+	p := writeImage(t, img)
+	f, err := Open(p)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer f.Close()
+	start := time.Now()
+	_, err = f.Needed()
+	t.Logf("Needed over 8000 entries naming 100 KB: %v, err %v", time.Since(start), err)
+	wantMsg(t, err, ErrCorrupt, "budget")
+}
+
+// RemoveNeeded of a name that 8000 entries carry removes them one by one, each
+// removal moving the entries after it: the moves are charged.
+func TestRemoveNeededOfManyEntriesIsBudgeted(t *testing.T) {
+	img := elfgen.BuildLayout(elfgen.LSpec{
+		Interp: "/lib64/ld-linux-x86-64.so.2", Needed: []string{"libc.so.6"},
+		Rpath: "/x", FreeDyn: 60000,
+	})
+	img = fillDynamic(t, img, 1, 1)
+	p := writeImage(t, img)
+	start := time.Now()
+	_, err := RemoveNeeded(p, "libc.so.6", Options{})
+	t.Logf("RemoveNeeded over 60000 entries: %v, err %v", time.Since(start), err)
+	wantMsg(t, err, ErrCorrupt, "budget")
+}
+
+// Ordinary overlap stays cheap and accepted: a file whose section headers share
+// one symbol table, a few of them, is edited as before.
+func TestOrdinaryOverlapIsStillAccepted(t *testing.T) {
+	img := hostileELF("shiftsymtab", 256<<10, 4)
+	p := writeImage(t, img)
+	if _, err := SetRpath(p, "/"+strings.Repeat("z", 300), false, Options{}); err != nil {
+		t.Fatalf("a few overlapping headers were refused: %v", err)
+	}
+}

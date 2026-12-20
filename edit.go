@@ -519,6 +519,11 @@ func (f *File) removeDyn(i int) error {
 	n := len(f.dyn)
 	start := f.dyn[i].off
 	end := f.dynProg.off + uint64(n)*f.entSize
+	// A removal costs the entries after it; the loops that call it once per
+	// match would be quadratic in the entries, so each is charged.
+	if err := f.charge(end - start); err != nil {
+		return err
+	}
 	shifted := make([]byte, end-start) // the later entries, one slot down; the last slot zero
 	copy(shifted, f.data[start+f.entSize:end])
 	// DT_MIPS_RLD_MAP_REL is relative to the address of its own slot, so a
@@ -844,7 +849,14 @@ func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change,
 		}
 		provided := false
 		for j, lib := range needed {
-			if !found[j] && f.providesLib(d+"/"+lib) {
+			if found[j] {
+				continue
+			}
+			// each probe opens a file: dirs times needed names is charged, not free.
+			if err := f.charge(probeCost); err != nil {
+				return nil, err
+			}
+			if f.providesLib(d + "/" + lib) {
 				found[j], provided = true, true
 			}
 		}
@@ -865,6 +877,10 @@ func SplitColon(s string) []string {
 	}
 	return parts
 }
+
+// probeCost is what one providesLib probe is charged: it opens and reads a file
+// header, which costs more than the bytes it looks at.
+const probeCost = 64
 
 // providesLib reports whether path is an ELF of this file's machine, which is
 // all patchelf compares (each side in its own byte order).

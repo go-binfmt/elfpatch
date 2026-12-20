@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 )
 
 const (
@@ -360,6 +361,11 @@ func loadLayout(data []byte, forcedPage uint64) (*layout, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The editor is metered like the verifier from here on: every name it reads
+	// by scanning the section headers is charged, so a loop that calls find per
+	// entry is bounded. (The load reads each header's name once, charged by
+	// secName's first read.)
+	l.metered = true
 	return l, nil
 }
 
@@ -433,8 +439,8 @@ func (l *layout) load() {
 func (l *layout) secName(i int) string {
 	o := l.sh[i].name
 	if s, ok := l.nameMemo[o]; ok {
-		if l.metered { // the caller hashes or compares it: that costs its length
-			l.spend(uint64(len(s)))
+		if l.metered { // the caller hashes or compares it: that costs its length, and the visit at least one
+			l.spend(uint64(len(s)) + 1)
 		}
 		return s
 	}
@@ -498,6 +504,7 @@ func (l *layout) replaceSection(name string, size uint64) []byte {
 		}
 		old = l.secBytes(s)
 	}
+	l.spend(size) // the copy of a section is as long as the section, whatever its header says
 	s := make([]byte, size)
 	copy(s, old)
 	l.repl[name] = s
@@ -676,6 +683,7 @@ func (l *layout) writeReplacedSections(curOff, startAddr, startOffset uint64) {
 		s := l.sh[l.must(name)]
 		if s.typ != shtNobits {
 			l.checkOff(s.off, s.size)
+			l.spend(s.size) // overlapping sections are clobbered once each
 			clear(l.data[s.off : s.off+s.size])
 			for j := s.off; j < s.off+s.size; j++ {
 				l.data[j] = 'Z'
@@ -708,6 +716,7 @@ func (l *layout) writeReplacedSections(curOff, startAddr, startOffset uint64) {
 			if orig.addralign < l.word() {
 				s.addralign = orig.addralign
 			}
+			l.spend(uint64(len(l.ph))) // one scan of the program headers per note section
 			for j := range l.ph {
 				p := &l.ph[j]
 				if p.typ != ptNote || noted[j] {
@@ -867,15 +876,17 @@ func (l *layout) findLoadByOffset(off uint64) int {
 }
 
 func (l *layout) trimLoadSegments(startOffset uint64, headerIndex int) {
-	for i := len(l.ph); i != 0; {
-		i--
+	// One pass that keeps the survivors in order: deleting in place would move the
+	// tail once per deleted header, quadratic in the table.
+	kept := l.ph[:0]
+	for i := range l.ph {
 		p := &l.ph[i]
 		if i == headerIndex || p.typ != ptLoad || p.off >= startOffset {
+			kept = append(kept, *p)
 			continue
 		}
 		skipped := startOffset - p.off
 		if p.filesz <= skipped && p.memsz <= skipped {
-			l.ph = slices.Delete(l.ph, i, i+1)
 			continue
 		}
 		p.off = startOffset
@@ -891,7 +902,9 @@ func (l *layout) trimLoadSegments(startOffset uint64, headerIndex int) {
 		} else {
 			p.memsz = 0
 		}
+		kept = append(kept, *p)
 	}
+	l.ph = kept
 	l.setPhnum(len(l.ph))
 }
 
@@ -1050,6 +1063,7 @@ func (l *layout) normalizeNoteSegments() {
 		}
 		start, end := p.off, p.off+p.filesz
 		empty := true
+		l.spend(uint64(len(l.sh))) // one scan of the section headers
 		for _, s := range l.sh {
 			if s.off >= start && s.off < end {
 				empty = false
@@ -1062,6 +1076,7 @@ func (l *layout) normalizeNoteSegments() {
 		cur := start
 		for cur < end {
 			var size uint64
+			l.spend(uint64(len(l.sh))) // one scan of the section headers per note cut
 			for _, s := range l.sh {
 				if s.typ != shtNote {
 					continue
@@ -1163,8 +1178,26 @@ func (l *layout) fixDynamic(dyn shdr) {
 	b := l.secBytes(dyn)
 	ent := l.dynEntSize()
 	w := l.word()
-	mustAddr := func(names ...string) uint64 {
+	// Each lookup scans the section headers: it is made once per tag, not once per
+	// entry, so a .dynamic that repeats a tag costs one scan.
+	type found struct {
+		addr uint64
+		ok   bool
+	}
+	memo := map[string]found{}
+	lookup := func(names ...string) (uint64, bool) {
+		key := strings.Join(names, "\x00")
+		if r, hit := memo[key]; hit {
+			return r.addr, r.ok
+		}
 		a, ok := l.addrOf(names...)
+		memo[key] = found{a, ok}
+		return a, ok
+	}
+	var dynstrSize uint64
+	haveDynstr := false
+	mustAddr := func(names ...string) uint64 {
+		a, ok := lookup(names...)
 		if !ok {
 			l.fail("cannot find section '%s'", names[0])
 		}
@@ -1186,29 +1219,32 @@ func (l *layout) fixDynamic(dyn shdr) {
 		case dtStrtab:
 			set(mustAddr(".dynstr"))
 		case dtStrsz:
-			set(l.sh[l.must(".dynstr")].size)
+			if !haveDynstr {
+				dynstrSize, haveDynstr = l.sh[l.must(".dynstr")].size, true
+			}
+			set(dynstrSize)
 		case dtSymtab:
 			set(mustAddr(".dynsym"))
 		case dtHash:
 			set(mustAddr(".hash"))
 		case dtGnuHash:
-			if a, ok := l.addrOf(".gnu.hash"); ok {
+			if a, ok := lookup(".gnu.hash"); ok {
 				set(a)
 			}
 		case dtMipsXhash:
 			set(mustAddr(".MIPS.xhash"))
 		case dtJmprel:
-			a, ok := l.addrOf(".rel.plt", ".rela.plt", ".rela.IA_64.pltoff")
+			a, ok := lookup(".rel.plt", ".rela.plt", ".rela.IA_64.pltoff")
 			if !ok {
 				l.fail("cannot find section corresponding to DT_JMPREL")
 			}
 			set(a)
 		case dtRel:
-			if a, ok := l.addrOf(".rel.dyn", ".rel.got"); ok {
+			if a, ok := lookup(".rel.dyn", ".rel.got"); ok {
 				set(a)
 			}
 		case dtRela:
-			if a, ok := l.addrOf(".rela.dyn"); ok {
+			if a, ok := lookup(".rela.dyn"); ok {
 				set(a)
 			}
 		case dtVerneed:
@@ -1218,19 +1254,19 @@ func (l *layout) fixDynamic(dyn shdr) {
 		case dtVersym:
 			set(mustAddr(".gnu.version"))
 		case dtInitArray:
-			if a, ok := l.addrOf(".init_array"); ok {
+			if a, ok := lookup(".init_array"); ok {
 				set(a)
 			}
 		case dtFiniArray:
-			if a, ok := l.addrOf(".fini_array"); ok {
+			if a, ok := lookup(".fini_array"); ok {
 				set(a)
 			}
 		case dtPreinitArray:
-			if a, ok := l.addrOf(".preinit_array"); ok {
+			if a, ok := lookup(".preinit_array"); ok {
 				set(a)
 			}
 		case dtMipsRldMapRel:
-			if a, ok := l.addrOf(".rld_map"); ok {
+			if a, ok := lookup(".rld_map"); ok {
 				v := a - at - dyn.addr
 				if l.is32() {
 					v = uint64(uint32(v))
@@ -1268,6 +1304,9 @@ func (l *layout) remapSymbols() {
 		}
 		seen[[2]uint64{s.off, s.size}] = true
 		b := l.secBytes(s)
+		// Shifted headers overlap without being equal: charge each table its
+		// bytes, so overlap beyond the budget is refused before it is walked.
+		l.spend(uint64(len(b)))
 		for at := uint64(0); at+symSize <= uint64(len(b)); at += symSize {
 			sym := b[at : at+symSize]
 			var shndxAt, infoAt, valueAt int

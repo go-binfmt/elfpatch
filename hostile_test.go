@@ -29,10 +29,17 @@ type hsh struct {
 // string, so a verifier that reads the string once per reference spends time
 // in proportion to references x string length, from a file of that many bytes.
 func hostileELF(kind string, n, k int) []byte {
-	out := elfgen.BuildLayout(elfgen.LSpec{
+	return hostileELFWith(elfgen.LSpec{
 		Interp: "/lib64/ld-linux-x86-64.so.2", Needed: []string{"libc.so.6"},
 		Rpath: "/x", Notes: true,
-	})
+	}, kind, n, k)
+}
+
+// hostileELFWith is hostileELF over a file built from spec. The kind
+// "shiftsymtab" is "symtab" with each header 24 bytes (one symbol) after the
+// one before it, so that no two headers are identical but all overlap.
+func hostileELFWith(spec elfgen.LSpec, kind string, n, k int) []byte {
+	out := elfgen.BuildLayout(spec)
 	for len(out)%8 != 0 {
 		out = append(out, 0)
 	}
@@ -79,12 +86,12 @@ func hostileELF(kind string, n, k int) []byte {
 	// ("dynsymname", "longname") or from k offsets into it ("distinctnames").
 	names := kind == "dynsymname" || kind == "longname" || kind == "distinctnames"
 	switch kind {
-	case "control", "dynsym", "symtab":
+	case "control", "dynsym", "symtab", "shiftsymtab":
 		typs = []uint32{shtDynsym}
 		switch kind {
 		case "control":
 			typs[0] = 1
-		case "symtab":
+		case "symtab", "shiftsymtab":
 			typs[0] = shtSymtab
 		}
 		tables = [][]byte{make([]byte, room/2/24*24)}
@@ -92,7 +99,7 @@ func hostileELF(kind string, n, k int) []byte {
 		typs, tables = []uint32{shtDynsym}, [][]byte{make([]byte, 4096*24)}
 	case "longname":
 		typs, tables = []uint32{shtDynsym}, [][]byte{make([]byte, room/3/24*24)}
-	case "distinctnames":
+	case "distinctnames", "tiny":
 		typs, tables = []uint32{1}, [][]byte{make([]byte, 24)}
 	case "verneed":
 		typs, tables = []uint32{shtVerneedType}, [][]byte{chain(false, m)}
@@ -147,7 +154,13 @@ func hostileELF(kind string, n, k int) []byte {
 			case "distinctnames":
 				nm = nameBase + uint32(r)
 			}
-			extra = append(extra, hsh{typ: typs[i], link: tab, name: nm, off: off, size: uint64(len(t))})
+			h := hsh{typ: typs[i], link: tab, name: nm, off: off, size: uint64(len(t))}
+			if kind == "shiftsymtab" {
+				// header r starts r symbols in and ends where the table ends
+				h.off += 24 * uint64(r)
+				h.size -= 24 * uint64(r)
+			}
+			extra = append(extra, h)
 		}
 	}
 	hle.PutUint64(out[40:], uint64(len(out)))
@@ -186,6 +199,8 @@ var hostileCases = []struct {
 	{"symtab 4MiB x32000", "symtab", 4 << 20, 32000},
 	{"dynsym 16MiB x1024", "dynsym", 16 << 20, 1024},
 	{"distinct long names 1MiB x8192", "distinctnames", 1 << 20, 8192},
+	{"shifted symtab 1MiB x8192", "shiftsymtab", 1 << 20, 8192},
+	{"shifted symtab 4MiB x32000", "shiftsymtab", 4 << 20, 32000},
 }
 
 // A valid file with one long section name (about 10 KB) and a symbol table,

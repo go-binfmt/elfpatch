@@ -124,7 +124,7 @@ func (l *layout) cstrAt(sec shdr, o uint64) (at, n uint64, ok bool) {
 const refCost = 16
 
 // refBudgetFactor is how many units of work a document may cost per byte of the
-// file. A real file costs under a fifteenth of that (see TestRealELFBudgetRatio).
+// file. The worst real file measured costs 1.52 of the 8 (see TestRealELFBudgetRatio).
 const refBudgetFactor = 8
 
 // refBudgetFloor is the least a document may spend, whatever its size: a small

@@ -78,6 +78,9 @@ func TestSectionNamesAreRankedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// this counts ranks, not reads: the per-read charge of the metered layout
+	// (which refuses this very file, see hostileCases) is left out
+	l.metered = false
 	var refs *strRefs
 	if err := l.run(func() { refs = collectStrings(l) }); err != nil {
 		t.Fatal(err)

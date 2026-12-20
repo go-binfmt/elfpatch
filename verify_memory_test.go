@@ -108,8 +108,10 @@ func TestSecNameIsChargedAndMemoized(t *testing.T) {
 	l.metered = true
 	l.secName(0)
 	l.secName(2)
-	if l.bud.max-l.bud.left != 3000 {
-		t.Fatalf("two metered reads charged %d in all, want 3000", l.bud.max-l.bud.left)
+	// a metered read costs its length and one for the visit, so that a scan of
+	// headers with empty names is charged too
+	if l.bud.max-l.bud.left != 3002 {
+		t.Fatalf("two metered reads charged %d in all, want 3002", l.bud.max-l.bud.left)
 	}
 }
 

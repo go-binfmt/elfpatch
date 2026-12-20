@@ -14,6 +14,7 @@
 package elfpatch
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -156,6 +157,8 @@ type File struct {
 
 	strOff, strLen uint64 // dynstr, as file offsets; strLen 0 when absent
 	hasStr         bool
+
+	bud *refBudget // the work the queries and edits of this File may cost, see charge
 
 	allowed []rng // byte ranges the edits declared (see File.write)
 	closer  func() error
@@ -371,17 +374,36 @@ func (f *File) vaddrToOff(a uint64) (uint64, bool) {
 
 // strAt returns the NUL-terminated dynstr string at rel offset o and the
 // number of bytes before its NUL.
+//
+// Every call is charged the bytes it reads: a .dynamic of k entries may name one
+// long string from k offsets, and k reads of it would cost k times its length.
 func (f *File) strAt(o uint64) (string, error) {
 	if !f.hasStr || o >= f.strLen {
 		return "", corrupt("string offset %d outside .dynstr (%d bytes)", o, f.strLen)
 	}
 	b := f.data[f.strOff+o : f.strOff+f.strLen]
-	for i, c := range b {
-		if c == 0 {
-			return string(b[:i]), nil
+	i := bytes.IndexByte(b, 0)
+	if i < 0 {
+		if err := f.charge(uint64(len(b))); err != nil {
+			return "", err
 		}
+		return "", corrupt("unterminated string at .dynstr+%d", o)
 	}
-	return "", corrupt("unterminated string at .dynstr+%d", o)
+	if err := f.charge(uint64(i) + 1); err != nil {
+		return "", err
+	}
+	return string(b[:i]), nil
+}
+
+// charge spends n units of the budget of this File (newRefBudget of its size,
+// made on first use) and refuses the work that overruns it. The loops of the
+// editor whose count comes from the file and whose body reads file-controlled
+// data are charged here, as the verifier's are on the layout.
+func (f *File) charge(n uint64) error {
+	if f.bud == nil {
+		f.bud = newRefBudget(len(f.data)) //budgetgate:ok one budget per File, made once and memoized in f.bud; charge only reuses it
+	}
+	return f.bud.charge(n)
 }
 
 func (f *File) firstDyn(tags ...int64) (int, bool) {
