@@ -134,7 +134,7 @@ type layout struct {
 // section byte and table scan of the verification is charged to it.
 func (l *layout) budget() *refBudget {
 	if l.bud == nil {
-		l.bud = newRefBudget(len(l.data)) //budgetgate:ok one budget per image, made once and memoized in l.bud; spend only reuses it
+		l.bud = newRefBudget(len(l.data)) //budgetgate:ok one budget per layout (per operation), made once and memoized in l.bud; spend only reuses it
 	}
 	return l.bud
 }
@@ -667,6 +667,13 @@ func (l *layout) shiftFile(extraPages, startOffset, extraBytes uint64) {
 }
 
 func (l *layout) syncSeg(typ uint32, s shdr) {
+	// One scan of the program headers per call, and the sections that call it are
+	// as many as the file says: k headers named .dynamic over p program headers
+	// are k*p steps from a file of k+p entries, so each scan is charged.
+	l.spend(uint64(len(l.ph)))
+	if phSteps != nil {
+		phSteps(len(l.ph))
+	}
 	for i := range l.ph {
 		if l.ph[i].typ == typ {
 			l.ph[i].off, l.ph[i].vaddr, l.ph[i].paddr = s.off, s.addr, s.addr
@@ -674,6 +681,9 @@ func (l *layout) syncSeg(typ uint32, s shdr) {
 		}
 	}
 }
+
+// phSteps is a test seam: syncSeg reports the program headers it scans.
+var phSteps func(n int)
 
 func (l *layout) writeReplacedSections(curOff, startAddr, startOffset uint64) {
 	// Overwrite the old contents with 'Z' first (patchelf's clobberOldSections),

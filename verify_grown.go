@@ -135,7 +135,13 @@ const refBudgetFactor = 8
 // millisecond or two, and less than 2 MiB of references.
 const refBudgetFloor = 1 << 20
 
-// refBudget bounds the work verification does on one document, in units: one per
+// refBudget bounds the work one operation does on one document, in units. The
+// scope is the OPERATION, not the file's lifetime: every verification, every
+// layout the editor loads and every File opened gets its own budget, because
+// growing a file hands the grown bytes to a new File (adopt). A caller that
+// chains n edits may therefore do n times the work of one, which is linear in
+// n and in the size of what each edit was given; the budget bounds what a
+// single hostile input can make a single call do. Units: one per
 // byte of a section it compares, of a section name it reads and of a string it
 // reads, and refCost per reference it holds. Tables may overlap, and nothing in
 // the format stops k references from naming one string of n bytes, or k section

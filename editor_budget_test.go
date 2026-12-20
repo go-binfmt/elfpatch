@@ -12,7 +12,7 @@ import (
 	"github.com/go-binfmt/elfpatch/internal/elfgen"
 )
 
-// The editor is held to the same per-image budget as the verifier: a loop whose
+// The editor is held to the same per-operation budget as the verifier: a loop whose
 // count comes from the file and whose body reads file-controlled data is charged.
 // The documents below hit one loop each, with entries that are not identical.
 
@@ -106,19 +106,56 @@ func TestDynstrReadsOfOneLongStringAreBudgeted(t *testing.T) {
 	wantMsg(t, err, ErrCorrupt, "budget")
 }
 
-// RemoveNeeded of a name that 8000 entries carry removes them one by one, each
-// removal moving the entries after it: the moves are charged.
-func TestRemoveNeededOfManyEntriesIsBudgeted(t *testing.T) {
+// dynamicWithMatches builds a .dynamic of m unrelated entries (DT_DEBUG) followed
+// by k entries naming libc.so.6 (DT_NEEDED): the reviewer's M x K shape.
+func dynamicWithMatches(t *testing.T, m, k int) []byte {
+	t.Helper()
 	img := elfgen.BuildLayout(elfgen.LSpec{
 		Interp: "/lib64/ld-linux-x86-64.so.2", Needed: []string{"libc.so.6"},
-		Rpath: "/x", FreeDyn: 60000,
+		Rpath: "/x", FreeDyn: m + k,
 	})
 	img = fillDynamic(t, img, 1, 1)
+	ef, err := elf.NewFile(bytes.NewReader(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := ef.Section(".dynamic")
+	n := int(s.Size / 16)
+	// Retag the spare entries: the first m unrelated, the rest left as NEEDED.
+	spare := 0
+	for i := n - 2; i >= 0; i-- {
+		if hle.Uint64(img[int(s.Offset)+16*i:]) != 1 {
+			break
+		}
+		spare++
+	}
+	for j := 0; j < m && j < spare; j++ {
+		e := img[int(s.Offset)+16*(n-1-spare+j):]
+		hle.PutUint64(e, 21)
+	}
+	return img
+}
+
+// RemoveNeeded and RemoveRpath are single passes: the entries decoded across the
+// whole operation stay linear in the table, whatever the order of the entries.
+// (The one-at-a-time version rescanned the unrelated prefix per removal, 78 s at
+// 1M entries.)
+func TestRemoveNeededDecodesTheTableLinearly(t *testing.T) {
+	const m, k = 20000, 3000
+	img := dynamicWithMatches(t, m, k)
+	var decoded int
+	dynDecoded = func(n int) { decoded += n }
+	t.Cleanup(func() { dynDecoded = nil })
 	p := writeImage(t, img)
-	start := time.Now()
-	_, err := RemoveNeeded(p, "libc.so.6", Options{})
-	t.Logf("RemoveNeeded over 60000 entries: %v, err %v", time.Since(start), err)
-	wantMsg(t, err, ErrCorrupt, "budget")
+	if _, err := RemoveNeeded(p, "libc.so.6", Options{}); err != nil {
+		t.Fatalf("RemoveNeeded: %v", err)
+	}
+	if decoded < m+k {
+		t.Fatalf("decoded only %d entries of a table of %d: the table was not built as meant", decoded, m+k)
+	}
+	if limit := 6 * (m + k); decoded > limit {
+		t.Fatalf("decoded %d dynamic entries for a table of %d, limit %d", decoded, m+k, limit)
+	}
 }
 
 // Each charge of the File budget refuses when the units are gone, and does not
@@ -170,7 +207,7 @@ func TestFileChargesRefuseWhenTheBudgetIsSpent(t *testing.T) {
 	t.Run("removal of an entry", func(t *testing.T) {
 		f := open(t)
 		f.bud = spent()
-		wantMsg(t, f.removeDyn(0), ErrCorrupt, "budget")
+		wantMsg(t, f.removeDyns([]int{0}), ErrCorrupt, "budget")
 	})
 	t.Run("rpath probes", func(t *testing.T) {
 		f := open(t)

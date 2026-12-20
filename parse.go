@@ -322,6 +322,9 @@ func (f *File) loadDynamic() error {
 		f.entSize = 8
 	}
 	cnt := p.filesz / f.entSize
+	if dynDecoded != nil {
+		dynDecoded(int(cnt))
+	}
 	var strtab, strsz uint64
 	var haveTab, haveSz bool
 	for i := uint64(0); i < cnt; i++ {

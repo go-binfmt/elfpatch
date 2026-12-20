@@ -513,36 +513,56 @@ func (f *File) setTag(i int, tag int64) {
 	f.dyn[i].tag = tag
 }
 
-// removeDyn deletes dynamic entry i by shifting the later ones down and
-// zero-filling (DT_NULL) the freed tail slot, as patchelf does.
-func (f *File) removeDyn(i int) error {
+// removeDyns deletes the dynamic entries at the indices drop (ascending, no
+// repeat) in one pass: the entries that stay move down over the removed ones,
+// in order, and the freed tail slots are zero-filled (DT_NULL), as patchelf
+// does one entry at a time. The result is the one that removing the entries one
+// by one gives, for the cost of one compaction and one reload of the table,
+// linear in the entries however many are removed; a loop that removed one entry
+// per call would move every later entry once per match.
+func (f *File) removeDyns(drop []int) error {
+	if len(drop) == 0 {
+		return nil
+	}
 	n := len(f.dyn)
-	start := f.dyn[i].off
+	start := f.dyn[drop[0]].off
 	end := f.dynProg.off + uint64(n)*f.entSize
-	// A removal costs the entries after it; the loops that call it once per
-	// match would be quadratic in the entries, so each is charged.
-	if err := f.charge(end - start); err != nil {
+	// The one compaction moves every entry from the first removed one on, and
+	// the reload that follows reads the table again: both are charged.
+	if err := f.charge(2 * (end - start)); err != nil {
 		return err
 	}
-	shifted := make([]byte, end-start) // the later entries, one slot down; the last slot zero
-	copy(shifted, f.data[start+f.entSize:end])
-	// DT_MIPS_RLD_MAP_REL is relative to the address of its own slot, so a
-	// slot that moves down one entry needs its value raised by one entry, as
-	// patchelf's compactDynamic does; the .rld_map it names stays where it is.
-	for j := i + 1; j < n; j++ {
-		if f.dyn[j].tag != dtMipsRldMapRel {
+	out := make([]byte, end-start) // the entries that stay, down; the tail slots zero
+	w := uint64(0)
+	d := 0 // the next index of drop
+	for j := drop[0]; j < n; j++ {
+		if d < len(drop) && drop[d] == j {
+			d++
 			continue
 		}
-		v := shifted[uint64(j-i-1)*f.entSize+f.entSize/2:]
-		if f.Class == 32 {
-			f.Order.PutUint32(v, f.Order.Uint32(v)+uint32(f.entSize))
-		} else {
-			f.Order.PutUint64(v, f.Order.Uint64(v)+f.entSize)
+		src := f.data[f.dyn[j].off : f.dyn[j].off+f.entSize]
+		dst := out[w : w+f.entSize]
+		copy(dst, src)
+		// DT_MIPS_RLD_MAP_REL is relative to the address of its own slot, so a
+		// slot that moves down by d entries needs its value raised by d entries,
+		// as patchelf's compactDynamic does; the .rld_map it names stays where it is.
+		if f.dyn[j].tag == dtMipsRldMapRel {
+			v := dst[f.entSize/2:]
+			if f.Class == 32 {
+				f.Order.PutUint32(v, f.Order.Uint32(v)+uint32(f.entSize)*uint32(d))
+			} else {
+				f.Order.PutUint64(v, f.Order.Uint64(v)+f.entSize*uint64(d))
+			}
 		}
+		w += f.entSize
 	}
-	f.write(start, shifted)
+	f.write(start, out)
 	return f.loadDynamic()
 }
+
+// dynDecoded is a test seam: loadDynamic reports the entries it decodes, so a
+// test can count the work of an edit without a clock.
+var dynDecoded func(n int)
 
 // SetRpath sets the search path like patchelf's modifyRPath (patchelf.cc:1809-1970).
 // It writes DT_RUNPATH (converting a DT_RPATH tag), or DT_RPATH when force is
@@ -665,26 +685,32 @@ var afterRpathWrite func(f *File, idx int)
 // RemoveRpath deletes the DT_RPATH/DT_RUNPATH entry (patchelf --remove-rpath)
 // by shifting the later dynamic entries down. No entry is not an error.
 func (f *File) RemoveRpath() ([]Change, error) {
+	// One pass finds every entry, one compaction removes them: the table is not
+	// searched again from the top for each match.
 	var cs []Change
-	for {
-		idx, ok := f.firstDyn(dtRunpath, dtRpath)
-		if !ok {
-			return cs, nil
+	var drop []int
+	for i, e := range f.dyn {
+		if e.tag != dtRunpath && e.tag != dtRpath {
+			continue
 		}
-		old, err := f.strAt(f.dyn[idx].val)
+		old, err := f.strAt(e.val)
 		if err != nil {
 			return nil, err
 		}
 		field := "runpath"
-		if f.dyn[idx].tag == dtRpath {
+		if e.tag == dtRpath {
 			field = "rpath"
 		}
-		if err := f.removeDyn(idx); err != nil {
-			return nil, err
-		}
-		f.touched |= tRpath | tRunpath
+		drop = append(drop, i)
 		cs = append(cs, Change{field, old, ""})
 	}
+	if err := f.removeDyns(drop); err != nil {
+		return nil, err
+	}
+	if len(drop) > 0 {
+		f.touched |= tRpath | tRunpath
+	}
+	return cs, nil
 }
 
 func tagName(t int64) string {
@@ -700,30 +726,27 @@ func tagName(t int64) string {
 // RemoveNeeded deletes every DT_NEEDED entry named name. No match is not an
 // error (patchelf agrees): the result is empty.
 func (f *File) RemoveNeeded(name string) ([]Change, error) {
+	// One pass over the table finds the matches, one compaction removes them.
 	var cs []Change
-	for {
-		idx := -1
-		for i, e := range f.dyn {
-			if e.tag != dtNeeded {
-				continue
-			}
-			s, err := f.strAt(e.val)
-			if err != nil {
-				return nil, err
-			}
-			if s == name {
-				idx = i
-				break
-			}
+	var drop []int
+	for i, e := range f.dyn {
+		if e.tag != dtNeeded {
+			continue
 		}
-		if idx < 0 {
-			break
-		}
-		if err := f.removeDyn(idx); err != nil {
+		s, err := f.strAt(e.val)
+		if err != nil {
 			return nil, err
 		}
+		if s == name {
+			drop = append(drop, i)
+			cs = append(cs, Change{"needed", name, ""})
+		}
+	}
+	if err := f.removeDyns(drop); err != nil {
+		return nil, err
+	}
+	if len(drop) > 0 {
 		f.touched |= tNeeded
-		cs = append(cs, Change{"needed", name, ""})
 	}
 	return cs, nil
 }
@@ -831,7 +854,21 @@ func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change,
 	if err != nil {
 		return nil, err
 	}
-	found := make([]bool, len(needed))
+	// The names still to be found, each once: a name listed twice is found by the
+	// same file, so it needs one probe, not two. When none is left no directory
+	// is probed, and a directory seen before provides nothing it did not provide
+	// the first time (the names it held are already found), so it is skipped.
+	var missing []string
+	{
+		seenName := make(map[string]bool, len(needed))
+		for _, lib := range needed {
+			if !seenName[lib] {
+				seenName[lib] = true
+				missing = append(missing, lib)
+			}
+		}
+	}
+	seenDir := map[string]bool{}
 	var keep strings.Builder
 	appendDir := func(d string) {
 		if keep.Len() > 0 {
@@ -848,17 +885,27 @@ func (f *File) ShrinkRpathForce(allowedPrefixes []string, force bool) ([]Change,
 			continue
 		}
 		provided := false
-		for j, lib := range needed {
-			if found[j] {
-				continue
+		if !seenDir[d] {
+			seenDir[d] = true
+			// Each probe opens a file, and directories times missing names cannot be
+			// made smaller than that: it is charged before it is made. The names
+			// found are dropped from the list, so the loop shrinks as they are found.
+			still := missing[:0]
+			for _, lib := range missing {
+				// The path is built and handed to the system: its length is part of the cost.
+				if err := f.charge(probeCost + uint64(len(d)) + uint64(len(lib))); err != nil {
+					return nil, err
+				}
+				if probed != nil {
+					probed(d + "/" + lib)
+				}
+				if f.providesLib(d + "/" + lib) {
+					provided = true
+					continue
+				}
+				still = append(still, lib)
 			}
-			// each probe opens a file: dirs times needed names is charged, not free.
-			if err := f.charge(probeCost); err != nil {
-				return nil, err
-			}
-			if f.providesLib(d + "/" + lib) {
-				found[j], provided = true, true
-			}
+			missing = still
 		}
 		if provided {
 			appendDir(d)
@@ -881,6 +928,10 @@ func SplitColon(s string) []string {
 // probeCost is what one providesLib probe is charged: it opens and reads a file
 // header, which costs more than the bytes it looks at.
 const probeCost = 64
+
+// probed is a test seam: ShrinkRpath reports each path it is about to probe, so
+// a test can count the probes without a clock.
+var probed func(path string)
 
 // providesLib reports whether path is an ELF of this file's machine, which is
 // all patchelf compares (each side in its own byte order).
