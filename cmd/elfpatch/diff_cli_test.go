@@ -282,7 +282,11 @@ func abiCases() []cliCase {
 				// extends it to cover the grown table, patchelf leaves it short
 				// of the new last header (4 bytes: p_filesz and p_memsz).
 				cliCase{name: "set-execstack, no PT_GNU_STACK, no spare slot " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--set-execstack", "{f}"}, sameBytes: []string{"f"}, maxDiff: 4, differs: "patchelf leaves the headers' PT_LOAD short of the grown table"},
-				cliCase{name: "set-execstack, no PT_GNU_STACK, no spare slot, ET_EXEC " + tag, spec: mk(func(s *elfgen.LSpec) { s.Exec = true }), args: []string{"--set-execstack", "{f}"}, sameBytes: []string{"f"}},
+				// No ET_EXEC case here: patchelf asserts at
+				// rewriteSectionsExecutable (patchelf.cc:1086) in a build with
+				// asserts and does something undefined in a Release one (the CI
+				// oracle), so there is no stable reference answer. elfpatch's
+				// refusal is pinned by TestAbiRefusals.
 				cliCase{name: "clear-execstack, no PT_GNU_STACK, no spare slot " + tag, spec: mk(func(s *elfgen.LSpec) {}), args: []string{"--clear-execstack", "{f}"}, sameBytes: []string{"f"}, maxDiff: 4, differs: "patchelf leaves the headers' PT_LOAD short of the grown table"},
 				// no-default-lib, add-debug-tag
 				cliCase{name: "no-default-lib, DT_FLAGS_1 present " + tag, spec: mk(func(s *elfgen.LSpec) { s.FlagsOne = 0x1 }), args: []string{"--no-default-lib", "{f}"}},
