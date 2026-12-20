@@ -102,8 +102,11 @@ Every in-place write goes through the same checks:
   offset and size is checked against the file length without overflowing
   `uint64`, and the whole file is capped at 2 GiB so it is safe on 32-bit. A
   `PT_NULL` entry is unused (elf(5): its other members are undefined), so its
-  offset and size are not checked, not shifted by a growth and not verified;
-  the same range on any other kind of segment is refused.
+  offset and size are not checked and not shifted by a growth. The verifier
+  does not read them as a range, but it compares the `PT_NULL` entries as a
+  multiset (a growth reorders the table by `p_paddr`), so a lost or altered
+  entry still fails the post-write check; the same range on any other kind
+  of segment is refused.
 * **Shared strings are never overwritten.** Linkers merge string tails in
   `.dynstr`. Zero-padding a slot that another name points into (a `DT_NEEDED`, a
   `.dynsym` name, a version need/definition) would corrupt that name, so such

@@ -31,6 +31,9 @@ type LSpec struct {
 	// NullPhdr adds a last PT_NULL entry whose other members are junk: an
 	// offset and size far outside the file, a huge alignment, odd flags.
 	NullPhdr bool
+	// MoreNull is the number of further PT_NULL entries after NullPhdr's, each
+	// with other content and a lower p_paddr than the one before.
+	MoreNull int
 	// FreeDyn is the number of spare DT_NULL entries (default 2).
 	FreeDyn int
 	// Mips adds what a MIPS link carries in .dynamic: a .MIPS.xhash section
@@ -148,7 +151,7 @@ func BuildLayout(s LSpec) []byte {
 
 	nph := 4 // LOAD x3 + DYNAMIC
 	if s.NullPhdr {
-		nph++
+		nph += 1 + s.MoreNull
 	}
 	if s.Mips && s.Class == 32 {
 		nph++ // PT_MIPS_REGINFO
@@ -353,6 +356,11 @@ func BuildLayout(s LSpec) []byte {
 	if s.NullPhdr {
 		// Every member but the type is junk: elf(5) leaves them undefined.
 		ph(0, 0x25A5A5A5, 1<<30, 1<<29, 1<<29, 1<<29)
+		for i := 1; i <= s.MoreNull; i++ {
+			// Distinct content, and a p_paddr below the previous entry's, so that
+			// sorting the table by p_paddr reorders them.
+			ph(0, 0x25A5A5A5+uint32(i), 1<<30-i*0x1000, 1<<29-i, 1<<29+3*i, 1<<29+i)
+		}
 	}
 	if s.Stack != 0 {
 		ph(0x6474e551, s.Stack, 0, 0, 0, 16) // PT_GNU_STACK

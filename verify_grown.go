@@ -696,6 +696,16 @@ func checkSegments(a, b *layout, f *File) {
 			ka[ptGnuStack] = xs
 		}
 	}
+	// PT_NULL entries are compared as a multiset, not by position: sortPhdrs
+	// reorders the table by p_paddr, so entries with distinct content change
+	// places, yet a lost or altered one must still be seen. Sorting both sides
+	// by the compared fields makes the loop below that comparison, in n log n.
+	for _, m := range []map[uint32][]phdr{ka, kb} {
+		slices.SortFunc(m[ptNull], func(x, y phdr) int {
+			return cmp.Or(cmp.Compare(x.flags, y.flags), cmp.Compare(x.align, y.align),
+				cmp.Compare(x.vaddr, y.vaddr), cmp.Compare(x.memsz, y.memsz), cmp.Compare(x.filesz, y.filesz))
+		})
+	}
 	if len(ka) != len(kb) {
 		b.vfail("the set of segment types changed")
 	}

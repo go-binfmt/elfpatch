@@ -3,6 +3,7 @@ package elfpatch
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,56 @@ func nullProgs(t *testing.T, img []byte) []Prog {
 		}
 	}
 	return out
+}
+
+// sortedProgs orders entries by their printed form, for a multiset comparison.
+func sortedProgs(ps []Prog) []Prog {
+	slices.SortFunc(ps, func(x, y Prog) int { return strings.Compare(fmt.Sprintf("%+v", x), fmt.Sprintf("%+v", y)) })
+	return ps
+}
+
+// The verifier compares PT_NULL entries as a multiset: with several of them
+// whose content differs, a growing edit after --set-execstack took the first
+// one still verifies, and an altered entry, any of them, is still refused.
+func TestVerifierPtNullMultiset(t *testing.T) {
+	for _, class := range []int{32, 64} {
+		for _, be := range []bool{false, true} {
+			img := elfgen.BuildLayout(elfgen.LSpec{Class: class, BigEndian: be, Interp: "/lib/ld.so.1",
+				Needed: []string{"libm.so.6"}, Soname: "libx.so.1", NullPhdr: true, MoreNull: 3})
+			f := mustParse(t, slices.Clone(img))
+			if _, err := f.SetExecStack(true); err != nil { // takes the first PT_NULL
+				t.Fatal(err)
+			}
+			if _, err := f.AddNeeded("libwithaverylongname.so.12"); err != nil {
+				t.Fatal(err)
+			}
+			if err := verifyGrown(img, f.data, f); err != nil {
+				t.Fatalf("class %d be %v: verifier: %v", class, be, err)
+			}
+			if got := len(nullProgs(t, f.data)); got != 3 {
+				t.Fatalf("class %d be %v: %d PT_NULL left, want 3", class, be, got)
+			}
+			// alter, in turn, the flags of each remaining PT_NULL of the output
+			for i := 0; i < 3; i++ {
+				g := mustParse(t, slices.Clone(f.data))
+				n := -1
+				for j := range g.progs {
+					if g.progs[j].typ == ptNull {
+						if n++; n == i {
+							off := g.phFlagsOff(&g.progs[j])
+							g.Order.PutUint32(g.data[off:], g.Order.Uint32(g.data[off:])^0x10)
+						}
+					}
+				}
+				h := *f // the editor's image is the altered one, so the byte comparison passes
+				h.data = g.data
+				err := verifyGrown(img, g.data, &h)
+				if !errors.Is(err, ErrVerify) || !strings.Contains(err.Error(), "flags or alignment changed") {
+					t.Errorf("class %d be %v entry %d altered: %v, want a verification error", class, be, i, err)
+				}
+			}
+		}
+	}
 }
 
 // elf(5): a PT_NULL entry is unused and its other members are undefined, so an
@@ -73,27 +124,30 @@ func TestGrowingEditsLeaveNullSegmentAlone(t *testing.T) {
 	for _, class := range []int{32, 64} {
 		for _, be := range []bool{false, true} {
 			for _, exec := range []bool{false, true} {
-				for name, edit := range edits {
-					spec := elfgen.LSpec{Class: class, BigEndian: be, Exec: exec, Interp: "/lib/ld.so.1",
-						Needed: []string{"libm.so.6"}, Soname: "libx.so.1", Rpath: "/a", Notes: true, NullPhdr: true}
-					img := elfgen.BuildLayout(spec)
-					want := nullProgs(t, img)
-					if len(want) != 1 {
-						t.Fatalf("fixture has %d PT_NULL entries", len(want))
-					}
-					f := mustParse(t, slices.Clone(img))
-					if err := edit(f); err != nil {
-						t.Errorf("%s class %d be %v exec %v: %v", name, class, be, exec, err)
-						continue
-					}
-					if err := verifyGrown(img, f.data, f); err != nil {
-						t.Errorf("%s class %d be %v exec %v: verifier: %v", name, class, be, exec, err)
-					}
-					if !f.grown && name != "soname" { // an executable's soname may be rewritten in place
-						t.Errorf("%s class %d be %v exec %v: the edit did not grow the file", name, class, be, exec)
-					}
-					if got := nullProgs(t, f.data); !slices.Equal(got, want) {
-						t.Errorf("%s class %d be %v exec %v: PT_NULL %+v, was %+v", name, class, be, exec, got, want)
+				for _, more := range []int{0, 1, 3} { // several PT_NULL entries with distinct content
+					for name, edit := range edits {
+						spec := elfgen.LSpec{Class: class, BigEndian: be, Exec: exec, Interp: "/lib/ld.so.1",
+							Needed: []string{"libm.so.6"}, Soname: "libx.so.1", Rpath: "/a", Notes: true, NullPhdr: true, MoreNull: more}
+						img := elfgen.BuildLayout(spec)
+						want := sortedProgs(nullProgs(t, img))
+						if len(want) != 1+more {
+							t.Fatalf("fixture has %d PT_NULL entries", len(want))
+						}
+						f := mustParse(t, slices.Clone(img))
+						if err := edit(f); err != nil {
+							t.Errorf("%s class %d be %v exec %v more %d: %v", name, class, be, exec, more, err)
+							continue
+						}
+						if err := verifyGrown(img, f.data, f); err != nil {
+							t.Errorf("%s class %d be %v exec %v more %d: verifier: %v", name, class, be, exec, more, err)
+						}
+						if !f.grown && name != "soname" { // an executable's soname may be rewritten in place
+							t.Errorf("%s class %d be %v exec %v more %d: the edit did not grow the file", name, class, be, exec, more)
+						}
+						// the table is sorted by p_paddr when it grows: compare as a multiset
+						if got := sortedProgs(nullProgs(t, f.data)); !slices.Equal(got, want) {
+							t.Errorf("%s class %d be %v exec %v more %d: PT_NULL %+v, was %+v", name, class, be, exec, more, got, want)
+						}
 					}
 				}
 			}
