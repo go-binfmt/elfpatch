@@ -75,7 +75,10 @@ Command-line behaviours taken from patchelf 0.19.3, checked against it by the
   `--output` alone) the input is still copied to the output, atomically, keeping
   its mode and verified like any other write. `--dry-run` writes nothing. A
   symlink at the output path is written through, as patchelf does: the link
-  stays and the file it points to is replaced (a dangling link is replaced).
+  stays and the file it points to is replaced. **A dangling link differs from
+  patchelf**: patchelf creates the link's target and keeps the link, elfpatch
+  replaces the link by a regular file. When the target cannot be created
+  (missing directory, link loop) patchelf exits 1 and elfpatch exits 0.
   An existing FIFO or device node (such as `/dev/null`) at the output path is
   written through, as patchelf does, and is never replaced by a regular file;
   nothing is created beside it (the image is verified in a temp file of the
@@ -100,7 +103,13 @@ Every in-place write goes through the same checks:
 * **Parse by program headers** (`PT_INTERP`, `PT_DYNAMIC`, `PT_LOAD`), 32/64-bit,
   both byte orders; works on stripped files with no section headers. Every
   offset and size is checked against the file length without overflowing
-  `uint64`, and the whole file is capped at 2 GiB so it is safe on 32-bit.
+  `uint64`, and the whole file is capped at 2 GiB so it is safe on 32-bit. A
+  `PT_NULL` entry is unused (elf(5): its other members are undefined), so its
+  offset and size are not checked and not shifted by a growth. The verifier
+  does not read them as a range, but it compares the `PT_NULL` entries as a
+  multiset (a growth reorders the table by `p_paddr`), so a lost or altered
+  entry still fails the post-write check; the same range on any other kind
+  of segment is refused.
 * **Shared strings are never overwritten.** Linkers merge string tails in
   `.dynstr`. Zero-padding a slot that another name points into (a `DT_NEEDED`, a
   `.dynsym` name, a version need/definition) would corrupt that name, so such
@@ -293,7 +302,14 @@ every operation moves sections and rewrites the headers:
 
 Reading it. On 16 KiB files the gap is the fixed start-up cost of a Go process and
 the cobra command tree (tracked in elfpatch#2, a separate issue; growth adds about
-0.1 ms to it). On 32 MiB files growth is 1.2x faster than patchelf: elfpatch maps
+0.1 ms to it). The command now imports `github.com/go-hamadryad/hamadryad/cobra`
+with its prebuilt command table, which removed about 0.05 ms of the 1.07 ms
+`--print-rpath` start-up (measured on fractal, one core, 300 interleaved rounds, 648-byte
+file: 1.07 ms before, 1.02 ms after; an empty Go program is 0.83 ms on the same host);
+the table above predates that change. Output is byte-identical to v0.9.0 except that
+the `completion` subcommand help prints `--help[=true|false]`, and an invalid value
+for a `completion` flag (`completion bash --no-descriptions=maybe`) now says `must be
+true or false` instead of quoting `strconv.ParseBool`. On 32 MiB files growth is 1.2x faster than patchelf: elfpatch maps
 the file and writes the result once, where patchelf reads and writes it whole. **On
 4 MiB files growth is slower than patchelf (0.6-0.9x), which is an open defect**
 (go-binfmt/elfpatch#7): the file is copied into memory, written, mapped again and

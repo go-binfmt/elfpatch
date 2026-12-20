@@ -611,6 +611,9 @@ func (l *layout) shiftFile(extraPages, startOffset, extraBytes uint64) {
 	var splitShift uint64
 	for i := range l.ph {
 		p := &l.ph[i]
+		if p.typ == ptNull {
+			continue // unused entry: its fields mean nothing, so none is moved
+		}
 		start := p.off
 		if start < startOffset && start+p.filesz > startOffset && p.typ == ptLoad {
 			if split != -1 {
@@ -754,6 +757,9 @@ func (l *layout) rewriteSectionsLibrary() {
 	var startPage, firstPage uint64
 	alignStartPage := l.page()
 	for _, p := range l.ph {
+		if p.typ == ptNull {
+			continue
+		}
 		if end := p.vaddr + p.memsz; end > startPage {
 			startPage = end
 		}

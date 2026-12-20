@@ -81,6 +81,20 @@ func (f *File) phFlagsOff(p *prog) uint64 {
 	return p.hdrOff + 4
 }
 
+// phdrAt decodes the program header that sits at off, in the form the layout
+// and the verifier use.
+func (f *File) phdrAt(off uint64) phdr {
+	b := f.data[off:]
+	o := f.Order
+	if f.Class == 32 {
+		return phdr{typ: o.Uint32(b), off: uint64(o.Uint32(b[4:])), vaddr: uint64(o.Uint32(b[8:])),
+			paddr: uint64(o.Uint32(b[12:])), filesz: uint64(o.Uint32(b[16:])), memsz: uint64(o.Uint32(b[20:])),
+			flags: o.Uint32(b[24:]), align: uint64(o.Uint32(b[28:]))}
+	}
+	return phdr{typ: o.Uint32(b), flags: o.Uint32(b[4:]), off: o.Uint64(b[8:]), vaddr: o.Uint64(b[16:]),
+		paddr: o.Uint64(b[24:]), filesz: o.Uint64(b[32:]), memsz: o.Uint64(b[40:]), align: o.Uint64(b[48:])}
+}
+
 func (f *File) gnuStack() *prog {
 	for i := range f.progs {
 		if f.progs[i].typ == ptGnuStack {
@@ -128,6 +142,9 @@ func (f *File) SetExecStack(exec bool) (_ []Change, err error) {
 		if p == nil {
 			return f.addStack(old, flags)
 		}
+		// As it was, by value: a growth reorders the table, and the verifier
+		// looks for this entry among the input's.
+		f.stackTaken = f.phdrAt(p.hdrOff)
 		// The whole entry is initialised, as patchelf's `header = {}` does: a
 		// spare PT_NULL may hold junk in the fields no one reads.
 		if f.Class == 32 {
