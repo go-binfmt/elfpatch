@@ -716,9 +716,8 @@ func checkSegments(a, b *layout, f *File) {
 			}
 			xs = slices.Clone(xs)
 			slices.SortFunc(xs, func(x, y phdr) int {
-				if moves[typ] { // address, size and alignment may move
-					return cmp.Compare(x.flags, y.flags)
-				}
+				// flags first: for the types that may move (address, size,
+				// alignment) the loop below compares nothing else
 				return cmp.Or(cmp.Compare(x.flags, y.flags), cmp.Compare(x.align, y.align),
 					cmp.Compare(x.vaddr, y.vaddr), cmp.Compare(x.memsz, y.memsz), cmp.Compare(x.filesz, y.filesz))
 			})
