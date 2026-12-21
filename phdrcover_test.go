@@ -184,6 +184,66 @@ func TestPhdrCoverRefusesAddressWrap(t *testing.T) {
 	l.coverPhdr(0x40, 0x1c8-0x40)
 }
 
+// verifyGrown does not count a PT_LOAD with p_memsz 0 as an overlap, even when
+// its address lies inside another PT_LOAD.
+func TestVerifyGrownIgnoresZeroSizeLoad(t *testing.T) {
+	eachClassOrder(t, func(t *testing.T, class int, be bool) {
+		s := abiSpec(class, be)
+		s.HdrLoad = true
+		s.Stack = 6
+		in := elfgen.BuildLayout(s)
+		f := mustParse(t, slices.Clone(in))
+		if _, err := f.SetExecStack(false); err != nil {
+			t.Fatal(err)
+		}
+		out := slices.Clone(f.data)
+		ef, _ := elf.NewFile(bytes.NewReader(out))
+		var last *elf.Prog
+		stack := -1
+		for i, p := range ef.Progs {
+			switch p.Type {
+			case elf.PT_LOAD:
+				last = p
+			case elf.PT_GNU_STACK:
+				stack = i
+			}
+		}
+		if stack < 0 || last == nil {
+			t.Fatal("no PT_GNU_STACK or PT_LOAD")
+		}
+		var bo binary.ByteOrder = binary.LittleEndian
+		if be {
+			bo = binary.BigEndian
+		}
+		var h []byte
+		if class == 64 {
+			h = out[bo.Uint64(out[0x20:])+uint64(stack)*uint64(bo.Uint16(out[0x36:])):]
+			bo.PutUint32(h, uint32(elf.PT_LOAD))
+			bo.PutUint32(h[4:], 0)
+			bo.PutUint64(h[8:], 0)
+			bo.PutUint64(h[16:], last.Vaddr+1)
+			bo.PutUint64(h[24:], last.Vaddr+1)
+			bo.PutUint64(h[32:], 0)
+			bo.PutUint64(h[40:], 0)
+			bo.PutUint64(h[48:], 0)
+		} else {
+			h = out[uint64(bo.Uint32(out[0x1c:]))+uint64(stack)*uint64(bo.Uint16(out[0x2a:])):]
+			bo.PutUint32(h, uint32(elf.PT_LOAD))
+			bo.PutUint32(h[4:], 0)
+			bo.PutUint32(h[8:], uint32(last.Vaddr+1))
+			bo.PutUint32(h[12:], uint32(last.Vaddr+1))
+			bo.PutUint32(h[16:], 0)
+			bo.PutUint32(h[20:], 0)
+			bo.PutUint32(h[24:], 0)
+			bo.PutUint32(h[28:], 0)
+		}
+		f.data = out
+		if err := verifyGrown(in, out, f); err != nil && strings.Contains(err.Error(), "overlap") {
+			t.Errorf("a zero-size PT_LOAD is counted as an overlap: %v", err)
+		}
+	})
+}
+
 // A PT_LOAD with p_memsz 0 maps no address (gABI: it may be zero), so the
 // segment that holds the table is extended over it.
 func TestCoverPhdrIgnoresZeroSizeLoad(t *testing.T) {
