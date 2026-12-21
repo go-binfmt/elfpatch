@@ -1,6 +1,5 @@
 # Changelog
 
-<<<<<<< HEAD
 ## Unreleased (planned v0.11.0)
 
 - Bounds the work a hostile ELF file can cause, in the post-write verification
