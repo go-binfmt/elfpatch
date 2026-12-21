@@ -18,7 +18,7 @@
   of the transaction of each public edit (`begin`); a rolled back edit leaves
   the `File` as it was, budget included.
 
-## v0.10.1
+## v0.10.2
 
 - A grown program header table stays inside the PT_LOAD that mapped the old one
   whether or not the file has a PT_PHDR (before, only a file with PT_PHDR was
@@ -35,6 +35,9 @@
   nothing. A segment end that would wrap the
   address space (2^64) is refused, in the editor and in the
   verification.
+
+## v0.10.1
+
 - A growth keeps the PT_LOAD entries in ascending p_vaddr order, as the ELF
   gABI requires. patchelf sorts the whole table by p_paddr, which gives the same
   order wherever p_paddr and p_vaddr agree; on a file where they disagree (also
