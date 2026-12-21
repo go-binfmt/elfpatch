@@ -53,15 +53,27 @@ func (f *File) begin() func(*error) {
 	if f.tx != nil {
 		return func(*error) {}
 	}
+	// The work budget of the call starts here, once, for the outermost edit: a
+	// call that finds one already set (a test installed it) spends that one. The
+	// undo record is taken before the budget is set, so a rollback restores the
+	// budget the File had at begin (none, for a call that owns it): a refused
+	// edit leaves no budget behind, and the next call starts a fresh one.
+	own := f.bud == nil
 	t := &txState{
 		saved:   *f,
 		progs:   slices.Clone(f.progs),
 		dyn:     slices.Clone(f.dyn),
 		renamed: maps.Clone(f.renamed),
 	}
+	if own {
+		f.bud = newBudget(len(f.data))
+	}
 	f.tx = t
 	return func(errp *error) {
 		f.tx = nil
+		if own {
+			f.bud = nil
+		}
 		if r := recover(); r != nil {
 			// A panic the caller may recover must not leave the half edit.
 			f.rollback(t)
@@ -100,9 +112,11 @@ func (f *File) rollback(t *txState) {
 // writes restore the bytes the edit began with. There is no index and no
 // search, so the cost of a record is its own size however the file orders the
 // writes. The journal is bounded because every caller of File.write writes a
-// bounded number of times per edit (see the bound table in the pull request):
-// a fixed few ranges, one per distinct needed string (never overlapping), or one
-// compaction of the dynamic table (removeDyns). An edit that rewrote the same
+// bounded number of times per edit: a fixed few
+// ranges (header fields, one dynamic entry, the interpreter string), one range
+// per distinct needed string (never overlapping), or one compaction of the
+// dynamic table (removeDyns, whose size is charged to the work budget first).
+// A growth writes its new image in the layout, not through here. An edit that rewrote the same
 // bytes n times would be a defect of that edit, to fix there.
 func (f *File) journal(off uint64, n int) {
 	if f.tx == nil {

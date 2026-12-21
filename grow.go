@@ -26,6 +26,10 @@ func (f *File) adopt(data []byte) error {
 	g.stackTaken = f.stackTaken
 	g.forcedPage, g.renamed, g.sections = f.forcedPage, f.renamed, f.sections
 	g.grown = true
+	// The budget of the running edit goes on: the growth spends what the edit has
+	// left, it is not refilled (a refill per growth would let one call spend
+	// without bound). A rollback restores the budget as it was at begin.
+	g.bud = f.bud
 	g.tx = f.tx
 	*f = *g
 	if afterWrite != nil {
@@ -167,7 +171,8 @@ func (f *File) needsDyn() error {
 
 // addStack adds a PT_GNU_STACK header to a file with none and no spare PT_NULL,
 // as patchelf does (modifyExecstack ends in rewriteSections(true)): the program
-// header table grows by one entry, which the layout rewrite makes room for.
+// header table is rewritten: the file gets a new PT_GNU_STACK and usually a new
+// PT_LOAD as well, which the layout rewrite makes room for.
 func (f *File) addStack(old string, flags uint32) ([]Change, error) {
 	err := f.relayout(nil, func(l *layout) {
 		l.ph = append(l.ph, phdr{typ: ptGnuStack, flags: flags, align: 1})

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math/bits"
 	"slices"
 )
 
@@ -94,21 +95,13 @@ func (l *layout) dynList(s shdr) []dent {
 func (l *layout) groups() map[string][]int {
 	m := map[string][]int{}
 	for i := 1; i < len(l.sh); i++ {
-		m[l.secName(i)] = append(m[l.secName(i)], i)
+		n := l.secName(i)
+		m[n] = append(m[n], i)
 	}
 	for _, g := range m {
 		slices.SortStableFunc(g, func(a, b int) int { return cmp.Compare(l.sh[a].off, l.sh[b].off) })
 	}
 	return m
-}
-
-// secNameBytes is secName without the copy.
-func (l *layout) secNameBytes(i int) []byte {
-	b := l.names[l.sh[i].name:]
-	if j := bytes.IndexByte(b, 0); j >= 0 {
-		return b[:j]
-	}
-	return nil
 }
 
 // cstrAt locates the NUL-terminated string at offset o of section sec without
@@ -125,14 +118,54 @@ func (l *layout) cstrAt(sec shdr, o uint64) (at, n uint64, ok bool) {
 	return sec.off + o, uint64(i), true
 }
 
-// cstr is cstrAt with one copy of the string; the missing-NUL refusal lives in
-// cstrAt.
-func (l *layout) cstr(sec shdr, o uint64) (string, bool) {
-	at, n, ok := l.cstrAt(sec, o)
-	if !ok {
-		return "", false
+// refCost is what one reference, or one version record, costs the budget before
+// the bytes of its string: about the size of a strRef, so that the memory the
+// references hold is bounded by the budget too.
+const refCost = 16
+
+// refBudgetFactor is how many units of work a document may cost per byte of the
+// file. The worst real file measured costs 1.52 of the 8 (see TestRealELFBudgetRatio).
+const refBudgetFactor = 8
+
+// refBudgetFloor is the least a document may spend, whatever its size: a small
+// file may legitimately cost more than its size times the factor (one 4000-byte
+// section name shared by 64 version records is 22 KB and 600 KB of string
+// reads), and v0.8.2 accepts it. The floor is a constant, so a hostile
+// document costs at most this many units more than the proportional budget: a
+// millisecond or two, and less than 2 MiB of references.
+const refBudgetFloor = 1 << 20
+
+// refBudget bounds the work one operation does on one document, in units. The
+// scope is the OPERATION, not the file's lifetime: every verification, every
+// layout the editor loads and every File opened gets its own budget, because
+// growing a file hands the grown bytes to a new File (adopt). A caller that
+// chains n edits may therefore do n times the work of one, which is linear in
+// n and in the size of what each edit was given; the budget bounds what a
+// single hostile input can make a single call do. Units: one per
+// byte of a section it compares, of a section name it reads and of a string it
+// reads, and refCost per reference it holds. Tables may overlap, and nothing in
+// the format stops k references from naming one string of n bytes, or k section
+// headers from naming one table: k*n bytes read from a file of k+n bytes. A
+// document whose tables and references are disjoint costs about its own size,
+// so the budget is refBudgetFactor times the file, or the floor if more: the
+// work is at most that many units, linear in the file plus a constant, and a
+// hostile document is refused after that much work, not after all of it. What
+// the budget does not meter is bounded by other means: the loops over the
+// section headers (one step per header), and over the program headers.
+type refBudget struct{ left, max uint64 }
+
+func newRefBudget(size int) *refBudget {
+	n := max(uint64(size)*refBudgetFactor, refBudgetFloor)
+	return &refBudget{left: n, max: n}
+}
+
+// charge spends n units and refuses the spending that overruns the budget.
+func (b *refBudget) charge(n uint64) error {
+	if n > b.left {
+		return corrupt("verification budget of %d units exhausted: the sections, names, references and strings read exceed %d times the file, tables overlap", b.max, refBudgetFactor)
 	}
-	return string(l.data[at : at+n]), true
+	b.left -= n
+	return nil
 }
 
 const (
@@ -142,6 +175,7 @@ const (
 )
 
 func checkGrown(a, b *layout, f *File) {
+	a.metered, b.metered = true, true
 	// ELF header: everything but the table offsets and counts.
 	ha, hb := slices.Clone(a.data[:a.ehsize()]), slices.Clone(b.data[:b.ehsize()])
 	for _, l := range []struct {
@@ -214,6 +248,10 @@ func checkGrown(a, b *layout, f *File) {
 			continue
 		}
 		ca, cb := a.secBytes(sa), b.secBytes(sb)
+		// Section headers may overlap: each byte any comparison below reads or
+		// copies is paid for before it is.
+		a.spend(uint64(len(ca)))
+		b.spend(uint64(len(cb)))
 		switch {
 		case name == ".interp":
 			// judged through the snapshot and PT_INTERP
@@ -322,6 +360,15 @@ func checkDynamic(a, b *layout, sa, sb shdr, f *File) {
 	if len(da) != len(db) {
 		b.vfail(".dynamic: %d other entries before, %d after", len(da), len(db))
 	}
+	// A section lookup scans the section headers: it is made once per tag, not
+	// once per entry, and the entries are as many as the table has room for.
+	type found struct {
+		aa, ba uint64
+		aok    bool
+	}
+	lookups := map[int64]found{}
+	var strSizes [2]uint64
+	haveSizes := false
 	for i := range da {
 		x, y := da[i], db[i]
 		if x.tag != y.tag {
@@ -329,12 +376,22 @@ func checkDynamic(a, b *layout, sa, sb shdr, f *File) {
 		}
 		want := x.val
 		if names, ok := dynPointerSections[x.tag]; ok {
-			if aa, ok := a.addrOf(names...); ok && aa == x.val {
-				want, _ = b.addrOf(names...)
+			r, seen := lookups[x.tag]
+			if !seen {
+				r.aa, r.aok = a.addrOf(names...)
+				r.ba, _ = b.addrOf(names...)
+				lookups[x.tag] = r
+			}
+			if r.aok && r.aa == x.val {
+				want = r.ba
 			}
 		} else if x.tag == dtStrsz {
-			if x.val == a.sh[a.must(".dynstr")].size {
-				want = b.sh[b.must(".dynstr")].size
+			if !haveSizes {
+				strSizes = [2]uint64{a.sh[a.must(".dynstr")].size, b.sh[b.must(".dynstr")].size}
+				haveSizes = true
+			}
+			if x.val == strSizes[0] {
+				want = strSizes[1]
 			}
 		} else if x.tag == dtMipsRldMapRel {
 			continue
@@ -400,14 +457,38 @@ var refKindName = [...]string{"sym", "need-file", "need-aux", "def", "dyn0x7ffff
 // would cost memory in proportion to their product, not to the file.
 type strRef struct {
 	sec     int32
+	rank    int32 // the rank of the name of its section among the names of the layout
 	kind    uint8
 	at, len uint64
 }
 
 // strRefs is what collectStrings reads from one layout.
 type strRefs struct {
-	l    *layout
-	refs []strRef
+	l     *layout
+	refs  []strRef
+	spent uint64 // budget units spent on the document so far
+	// names are the distinct names of the sections the references come from,
+	// in order: rank r is names[r]. Two layouts are compared by rank through
+	// toOther, filled by matchNames, so that no name is compared once per
+	// reference.
+	names   []string
+	toOther []int32
+}
+
+// matchNames fills toOther: the rank in o of each name of s, or -1.
+func (s *strRefs) matchNames(o *strRefs) {
+	at := make(map[string]int32, len(o.names))
+	for r, n := range o.names {
+		at[n] = int32(r)
+	}
+	s.toOther = make([]int32, len(s.names))
+	for r, n := range s.names {
+		if k, ok := at[n]; ok {
+			s.toOther[r] = k
+		} else {
+			s.toOther[r] = -1
+		}
+	}
 }
 
 func (s *strRefs) text(r strRef) []byte { return s.l.data[r.at : r.at+r.len] }
@@ -422,10 +503,11 @@ func (s *strRefs) describe(r strRef, renamed map[string]string) string {
 }
 
 // same tells whether reference i of a and j of b are the same reference to the
-// same text, a's vn_file names being mapped through renamed.
+// same text, a's vn_file names being mapped through renamed. a.matchNames(b)
+// must have run: sections are compared by name rank, in constant time.
 func (a *strRefs) same(i int, b *strRefs, j int, renamed map[string]string) bool {
 	x, y := a.refs[i], b.refs[j]
-	if x.kind != y.kind || !bytes.Equal(a.l.secNameBytes(int(x.sec)), b.l.secNameBytes(int(y.sec))) {
+	if x.kind != y.kind || a.toOther[x.rank] != y.rank {
 		return false
 	}
 	t := a.text(x)
@@ -440,14 +522,16 @@ func (a *strRefs) same(i int, b *strRefs, j int, renamed map[string]string) bool
 // strings reads every string a section other than .dynamic refers to.
 func collectStrings(l *layout) *strRefs {
 	out := &strRefs{l: l}
-	// One budget per document, shared by every section: sections may overlap.
-	needBudget := newAuxBudget("Vernaux", len(l.data))
-	defBudget := newAuxBudget("Verdaux", len(l.data))
+	// One budget per document, shared by every section and every kind of
+	// reference, and by the comparison of the sections: sections may overlap.
+	budget := l.budget()
+	charge := l.spend
 	add := func(sec int, kind uint8, tab shdr, o uint64, what string) {
 		at, n, ok := l.cstrAt(tab, o)
 		if !ok {
 			l.vfail("%s: string offset %d outside its table", what, o)
 		}
+		charge(refCost + n + 1)
 		out.refs = append(out.refs, strRef{sec: int32(sec), kind: kind, at: at, len: n})
 	}
 	for i := 1; i < len(l.sh); i++ {
@@ -474,15 +558,13 @@ func collectStrings(l *layout) *strRefs {
 				if !inRange(off, 16, uint64(len(b))) {
 					l.vfail("Verneed outside its section")
 				}
+				charge(refCost)
 				add(i, refNeedFile, tab, uint64(l.order.Uint32(b[off+4:])), "vn_file")
 				cnt := uint64(l.order.Uint16(b[off+2:]))
 				ao := off + uint64(l.order.Uint32(b[off+8:]))
 				for j := uint64(0); j < cnt; j++ {
 					if !inRange(ao, 16, uint64(len(b))) {
 						l.vfail("Vernaux outside its section")
-					}
-					if err := needBudget.visit(); err != nil {
-						l.vfail("%v", err)
 					}
 					add(i, refNeedAux, tab, uint64(l.order.Uint32(b[ao+8:])), "vna_name")
 					an := uint64(l.order.Uint32(b[ao+12:]))
@@ -505,14 +587,12 @@ func collectStrings(l *layout) *strRefs {
 				if !inRange(off, 20, uint64(len(b))) {
 					l.vfail("Verdef outside its section")
 				}
+				charge(refCost)
 				cnt := uint64(l.order.Uint16(b[off+6:]))
 				ao := off + uint64(l.order.Uint32(b[off+12:]))
 				for j := uint64(0); j < cnt; j++ {
 					if !inRange(ao, 8, uint64(len(b))) {
 						l.vfail("Verdaux outside its section")
-					}
-					if err := defBudget.visit(); err != nil {
-						l.vfail("%v", err)
 					}
 					add(i, refDef, tab, uint64(l.order.Uint32(b[ao:])), "vda_name")
 					an := uint64(l.order.Uint32(b[ao+4:]))
@@ -542,9 +622,38 @@ func collectStrings(l *layout) *strRefs {
 		}
 	}
 	// section order is not preserved by a rewrite; order within a section is
-	slices.SortStableFunc(out.refs, func(x, y strRef) int {
-		return bytes.Compare(l.secNameBytes(int(x.sec)), l.secNameBytes(int(y.sec)))
-	})
+	// The names are ranked once, and the references sorted by rank: comparing two
+	// references costs one integer comparison, not a read of two names.
+	var secs []int32
+	seen := map[int32]bool{}
+	for _, r := range out.refs {
+		if !seen[r.sec] {
+			seen[r.sec] = true
+			secs = append(secs, r.sec)
+		}
+	}
+	// Sorting reads each name about log(n) times.
+	passes := uint64(bits.Len(uint(len(secs))))
+	nameOf := make(map[int32]string, len(secs))
+	for _, s := range secs {
+		nameOf[s] = l.secName(int(s))
+		charge(uint64(len(nameOf[s])) * passes)
+	}
+	slices.SortFunc(secs, func(x, y int32) int { return cmp.Compare(nameOf[x], nameOf[y]) })
+	rank := make(map[int32]int32, len(secs))
+	for _, s := range secs {
+		if k := len(out.names); k > 0 && out.names[k-1] == nameOf[s] {
+			rank[s] = int32(k - 1)
+			continue
+		}
+		rank[s] = int32(len(out.names))
+		out.names = append(out.names, nameOf[s])
+	}
+	for i := range out.refs {
+		out.refs[i].rank = rank[out.refs[i].sec]
+	}
+	slices.SortStableFunc(out.refs, func(x, y strRef) int { return cmp.Compare(x.rank, y.rank) })
+	out.spent = budget.max - budget.left
 	return out
 }
 
@@ -553,6 +662,7 @@ func checkStrings(a, b *layout, f *File) {
 	if len(sa.refs) != len(sb.refs) {
 		b.vfail("%d symbol and version name references became %d", len(sa.refs), len(sb.refs))
 	}
+	sa.matchNames(sb)
 	for i := range sa.refs {
 		if !sa.same(i, sb, i, f.renamed) {
 			b.vfail("a string reference changed: %q became %q", sa.describe(sa.refs[i], f.renamed), sb.describe(sb.refs[i], nil))
@@ -591,7 +701,8 @@ func checkSegments(a, b *layout, f *File) {
 		}
 	}
 	// The gABI requires the PT_LOAD entries in ascending p_vaddr, and Linux maps
-	// them in table order.
+	// them in table order. (A growth sorts the other entries by p_paddr; the
+	// PT_LOAD entries are the exception: they take their slots by p_vaddr.)
 	for i := 1; i < len(loads); i++ {
 		if loads[i].vaddr < loads[i-1].vaddr {
 			b.vfail("PT_LOAD entries are not in ascending p_vaddr order (%#x after %#x)", loads[i].vaddr, loads[i-1].vaddr)
@@ -619,6 +730,7 @@ func checkSegments(a, b *layout, f *File) {
 	// within returns the LOAD that holds [addr, addr+size) in its file part
 	// (or its memory image when mem is set).
 	within := func(addr, size uint64, mem bool) (phdr, bool) {
+		b.spend(uint64(len(loads))) // one step per segment, for each of the sections and segments
 		for _, p := range loads {
 			lim := p.filesz
 			if mem {
@@ -670,15 +782,28 @@ func checkSegments(a, b *layout, f *File) {
 			b.vfail("segment type %#x at %#x is not mapped at its file offset %#x", p.typ, p.vaddr, p.off)
 		}
 	}
+	// One scan of the section headers for each name, however many segments
+	// ask for it.
+	lazy := func(name string) func() shdr {
+		var s *shdr
+		return func() shdr {
+			if s == nil {
+				v := b.sh[b.must(name)]
+				s = &v
+			}
+			return *s
+		}
+	}
+	interp, dynamic := lazy(".interp"), lazy(".dynamic")
 	for _, p := range b.ph {
 		switch p.typ {
 		case ptInterp:
-			s := b.sh[b.must(".interp")]
+			s := interp()
 			if p.off != s.off || p.filesz != s.size {
 				b.vfail("PT_INTERP does not match .interp")
 			}
 		case ptDynamic:
-			s := b.sh[b.must(".dynamic")]
+			s := dynamic()
 			if p.off != s.off || p.filesz != s.size || p.vaddr != s.addr {
 				b.vfail("PT_DYNAMIC does not match .dynamic")
 			}

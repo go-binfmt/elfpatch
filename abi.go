@@ -131,6 +131,12 @@ func (f *File) SetExecStack(exec bool) (_ []Change, err error) {
 	if exec {
 		flags |= pfX
 	}
+	// Two scans of the program headers (the PT_GNU_STACK, then a spare PT_NULL),
+	// whose count the file chooses, are charged to the budget of the call before
+	// they are made; the growth that follows is metered by the layout's own.
+	if err := f.charge(2 * uint64(len(f.progs))); err != nil {
+		return nil, err
+	}
 	p := f.gnuStack()
 	if p == nil {
 		for i := range f.progs {

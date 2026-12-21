@@ -2,7 +2,6 @@ package elfpatch
 
 import (
 	"encoding/binary"
-	"strings"
 	"testing"
 )
 
@@ -69,41 +68,78 @@ func budgetLayoutStr(def bool, k, m, total, sections, pre int) *layout {
 	for s := 0; s < sections; s++ {
 		l.sh = append(l.sh, shdr{typ: typ, link: 1, off: uint64(pre), size: uint64(len(sec))})
 	}
+	return proportional(l)
+}
+
+// proportional gives l the budget of its size alone, refBudgetFactor per byte
+// and no floor, so that a test can pin the budget to the unit with a small
+// image: a floor of a million units would make every such image pass.
+func proportional(l *layout) *layout {
+	n := uint64(len(l.data)) * refBudgetFactor
+	l.bud = &refBudget{left: n, max: n}
 	return l
 }
 
-// TestVerifierVersionBudgets pins the budget of collectStrings: one visit per
-// byte of the image, so exactly len(data) visits pass and one more is refused,
-// for Verneed and for Verdef, and the budget is one per document, not per
-// section.
+// TestVerifierVersionBudgets pins the budget of collectStrings to the unit:
+// refBudgetFactor per byte of the image, a reference costing refCost plus its
+// string and its NUL, a version record costing refCost. The layouts name a
+// 3-byte string, so a reference costs refCost+4. The last visit count that fits
+// passes and the next is refused, for Verneed (whose records also name a file)
+// and for Verdef, and the budget is one per document, not per section.
 func TestVerifierVersionBudgets(t *testing.T) {
+	const k, m = 40, 40
 	for _, def := range []bool{false, true} {
-		name, what := "Verneed", "Vernaux"
+		name, perRecord := "Verneed", uint64(2*refCost+4) // vn_file + the record
 		if def {
-			name, what = "Verdef", "Verdaux"
+			name, perRecord = "Verdef", refCost
 		}
-		const k, m = 40, 40
-		n := len(budgetLayout(def, k, m, 0, 1).data)
 		t.Run(name, func(t *testing.T) {
-			if n > k*m {
-				t.Fatalf("test setup: %d bytes need more than %d visits", n, k*m)
+			n := uint64(len(budgetLayout(def, k, m, 0, 1).data))
+			budget := refBudgetFactor * n
+			max := int((budget - k*perRecord) / (refCost + 4)) // the last count that fits
+			if max+1 > k*m {
+				t.Fatalf("test setup: %d visits need more than %d", max+1, k*m)
 			}
-			at := budgetLayout(def, k, m, n, 1)
+			at := budgetLayout(def, k, m, max, 1)
 			if err := at.run(func() { collectStrings(at) }); err != nil {
-				t.Fatalf("%d visits in %d bytes: %v", n, n, err)
+				t.Fatalf("%d visits in %d bytes: %v", max, n, err)
 			}
-			over := budgetLayout(def, k, m, n+1, 1)
-			wantMsg(t, over.run(func() { collectStrings(over) }), ErrVerify, "more than")
-			if err := over.run(func() { collectStrings(over) }); err == nil || !strings.Contains(err.Error(), what) {
-				t.Fatalf("the refusal does not name %s: %v", what, err)
-			}
+			over := budgetLayout(def, k, m, max+1, 1)
+			err := over.run(func() { collectStrings(over) })
+			wantMsg(t, err, ErrVerify, "verification budget")
 			// two overlapping sections each within the budget, together over it
-			half := budgetLayout(def, k, m, n/2+1, 1)
+			half := budgetLayout(def, k, m, max/2+1, 1)
 			if err := half.run(func() { collectStrings(half) }); err != nil {
-				t.Fatalf("one section of %d visits: %v", n/2+1, err)
+				t.Fatalf("one section of %d visits: %v", max/2+1, err)
 			}
-			two := budgetLayout(def, k, m, n/2+1, 2)
-			wantMsg(t, two.run(func() { collectStrings(two) }), ErrVerify, "more than")
+			two := budgetLayout(def, k, m, max/2+1, 2)
+			wantMsg(t, two.run(func() { collectStrings(two) }), ErrVerify, "verification budget")
 		})
 	}
+}
+
+// Every kind of reference is charged: a symbol table of zeros names string 0
+// once per entry, so k entries over a long string cost k*(refCost+len+1), and
+// the references held stay in proportion to the file.
+func TestVerifierChargesSymbolReferences(t *testing.T) {
+	const pre, ent = 100, 24
+	run := func(entries, sections int) error {
+		data := make([]byte, pre+entries*ent)
+		for i := 0; i < pre-1; i++ {
+			data[i] = 'a'
+		}
+		l := proportional(&layout{class: 64, order: binary.LittleEndian, data: data, names: []byte{0}})
+		l.sh = []shdr{{}, {typ: 3, off: 0, size: pre}}
+		for s := 0; s < sections; s++ {
+			l.sh = append(l.sh, shdr{typ: shtDynsym, link: 1, off: pre, size: uint64(entries * ent)})
+		}
+		return l.run(func() { collectStrings(l) })
+	}
+	// 100 entries over a 100-byte string: a file of 2500 bytes, a budget of
+	// 20000, 116 per reference, so 100 references fit once and not twice.
+	const entries = 100
+	if err := run(entries, 1); err != nil {
+		t.Fatalf("one section: %v", err)
+	}
+	wantMsg(t, run(entries, 2), ErrVerify, "verification budget")
 }

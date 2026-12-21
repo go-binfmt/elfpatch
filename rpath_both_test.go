@@ -1,6 +1,7 @@
 package elfpatch
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -300,6 +301,30 @@ func TestSetRpathRefusesADamagedResult(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A SetRpath that adds the entry reads the search path back too: when the new
+// entry reads another string, the edit is refused and the file is unchanged.
+func TestSetRpathRefusesADamagedAddedEntry(t *testing.T) {
+	t.Cleanup(func() { afterRpathAdd = nil })
+	afterRpathAdd = func(f *File) {
+		i, ok := f.firstDyn(dtRunpath)
+		if !ok {
+			t.Error("no DT_RUNPATH was added")
+			return
+		}
+		f.dyn[i].val++ // reads "n" instead of "/n"
+	}
+	img := elfgen.BuildLayout(elfgen.LSpec{Class: 64, Interp: "/lib/ld.so.1",
+		Needed: []string{"libm.so.6"}, Soname: "libx.so.1"})
+	f := mustParse(t, slices.Clone(img))
+	_, err := f.SetRpath("/n", false)
+	if !errors.Is(err, ErrVerify) {
+		t.Fatalf("want ErrVerify, got %v", err)
+	}
+	if !bytes.Equal(f.data, img) {
+		t.Error("the refused edit changed the file")
 	}
 }
 

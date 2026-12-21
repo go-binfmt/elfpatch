@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased
+## Unreleased (planned v0.11.0)
+
+- Bounds the work a hostile ELF file can cause, in the post-write verification
+  and in the editor, with one budget (`max(8 units x file size, 1 MiB)`) per
+  CALL: each public edit starts a fresh one (nested edits and `adopt` growth
+  spend the running edit's), each query has its own, and nothing is kept on
+  the `File`, so any number of calls on one file succeeds and concurrent
+  readers share no state. A refusal is `ErrCorrupt`; `SetRpath` returns it
+  instead of a verification failure. `ShrinkRpath` probes have their own
+  budget (`max(64 units x file size, 2^26)`, about 0.5 s of failing opens on
+  fractal) and fail with `ErrTooMuchWork`, not `ErrCorrupt`. Refs #31.
+- `RemoveNeeded` finds every match in one pass (78.6 s on a 16.8 MB file, now
+  0.24 s). `ShrinkRpath` probes each distinct needed name once per directory,
+  charged per probe (40000 names x 1000001 directories: 18.5 s, now 1.0 s).
+  `syncSeg` charges its program-header scan. The budget is taken at the start
+  of the transaction of each public edit (`begin`); a rolled back edit leaves
+  the `File` as it was, budget included.
+
+## v0.10.2
 
 - A grown program header table stays inside the PT_LOAD that mapped the old one
   whether or not the file has a PT_PHDR (before, only a file with PT_PHDR was
@@ -17,22 +35,26 @@
   nothing. A segment end that would wrap the
   address space (2^64) is refused, in the editor and in the
   verification.
+
+## v0.10.1
+
 - A growth keeps the PT_LOAD entries in ascending p_vaddr order, as the ELF
   gABI requires. patchelf sorts the whole table by p_paddr, which gives the same
-  order wherever p_paddr and p_vaddr agree; on a file where they disagree
-  elfpatch now orders the PT_LOAD entries by p_vaddr. The post-write
-  verification also refuses a table whose PT_LOAD entries are out of order.
+  order wherever p_paddr and p_vaddr agree; on a file where they disagree (also
+  where p_paddr is p_vaddr plus a constant positive offset) elfpatch now orders
+  the PT_LOAD entries by p_vaddr. The post-write verification also refuses a
+  table whose PT_LOAD entries are out of order.
 
-## Unreleased (planned v0.10.0)
+## v0.10.0
 
 - `SetExecStack` and `--set-execstack` / `--clear-execstack` on a file with no
   PT_GNU_STACK and no spare PT_NULL no longer fail with ErrNoSpace: the program
-  header table grows by one entry and a PT_GNU_STACK is appended, as patchelf
-  does. An ET_EXEC whose table cannot grow is still refused.
+  header table is rewritten: the file gets a new PT_GNU_STACK and usually a new
+  PT_LOAD as well (to map the moved table), as patchelf does. The first PT_LOAD
+  is extended only in a file that has a PT_PHDR. An ET_EXEC with neither header
+  is still refused, because none can grow here.
 - Every public editing method is all-or-nothing: an edit that returns an error
-  leaves the File (bytes and parsed state) as it was. A growth no longer makes a
-  second copy of the image (200 MiB, one `AddNeeded`: 421 MB allocated before
-  this fix, 211 MB after). The undo journal is append-only (one record per
+  leaves the File (bytes and parsed state) as it was. The undo journal is append-only (one record per
   write, undone in reverse), so its cost does not depend on the order of the
   offsets a file chooses; each edit writes each range a bounded number of times.
   A panic that unwinds through an edit rolls the File back and is then raised

@@ -126,23 +126,72 @@ func TestVerifyGrownRefusesPTLoadOutOfVaddrOrder(t *testing.T) {
 func TestGrowthKeepsPTLoadInAscendingVaddr(t *testing.T) {
 	for _, class := range []int{32, 64} {
 		for _, be := range []bool{false, true} {
-			img := elfgen.BuildLayout(elfgen.LSpec{Class: class, BigEndian: be, Interp: "/lib/ld.so.1",
-				Needed: []string{"libm.so.6"}, Soname: "libx.so.1"})
-			want := descendingPaddr(t, img)
-			if len(want) < 2 || !slices.IsSorted(want) {
-				t.Fatalf("class %d be %v: the input has PT_LOAD vaddrs %#x", class, be, want)
-			}
-			f := mustParse(t, slices.Clone(img))
-			_, err := f.AddNeeded("libwithaverylongname.so.12")
-			if err != nil {
-				continue // refused with an error: acceptable
-			}
-			if got := loadVaddrs(t, f.data); !slices.IsSorted(got) {
-				t.Errorf("class %d be %v: PT_LOAD p_vaddr %#x after AddNeeded are not ascending", class, be, got)
-			}
-			if err := verifyGrown(img, f.data, f); err == nil && !slices.IsSorted(loadVaddrs(t, f.data)) {
-				t.Errorf("class %d be %v: verifyGrown accepts PT_LOADs out of p_vaddr order", class, be)
+			for _, exec := range []bool{false, true} {
+				for _, twice := range []bool{false, true} {
+					img := elfgen.BuildLayout(elfgen.LSpec{Class: class, BigEndian: be, Exec: exec, Interp: "/lib/ld.so.1",
+						Needed: []string{"libm.so.6"}, Soname: "libx.so.1"})
+					want := descendingPaddr(t, img)
+					if len(want) < 2 || !slices.IsSorted(want) {
+						t.Fatalf("class %d be %v: the input has PT_LOAD vaddrs %#x", class, be, want)
+					}
+					f := mustParse(t, slices.Clone(img))
+					names := []string{"libwithaverylongname.so.12"}
+					if twice {
+						names = append(names, "libanotherverylongname.so.34")
+					}
+					for _, n := range names {
+						// a refusal is a failure here: the test must not pass by skipping
+						if _, err := f.AddNeeded(n); err != nil {
+							t.Fatalf("class %d be %v exec %v: AddNeeded(%q): %v", class, be, exec, n, err)
+						}
+						if got := loadVaddrs(t, f.data); !slices.IsSorted(got) {
+							t.Errorf("class %d be %v exec %v: PT_LOAD p_vaddr %#x after AddNeeded(%q) are not ascending", class, be, exec, got, n)
+						}
+					}
+					if err := verifyGrown(img, f.data, f); err != nil {
+						t.Errorf("class %d be %v exec %v twice %v: %v", class, be, exec, twice, err)
+					}
+				}
 			}
 		}
+	}
+}
+
+// An input whose PT_LOAD entries are already out of p_vaddr order (two swapped
+// in the table) is not made worse by a growth: it is grown and ascending, or
+// refused with an error.
+func TestGrowthOfPTLoadOutOfOrderInput(t *testing.T) {
+	img := elfgen.BuildLayout(elfgen.LSpec{Class: 64, Interp: "/lib/ld.so.1",
+		Needed: []string{"libm.so.6"}, Soname: "libx.so.1"})
+	ef, err := elf.NewFile(bytes.NewReader(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var at []int
+	for i, p := range ef.Progs {
+		if p.Type == elf.PT_LOAD {
+			at = append(at, i)
+		}
+	}
+	if len(at) < 2 {
+		t.Fatalf("only %d PT_LOAD", len(at))
+	}
+	phoff, ent := int(binary.LittleEndian.Uint64(img[0x20:])), int(binary.LittleEndian.Uint16(img[0x36:]))
+	x, y := phoff+at[0]*ent, phoff+at[1]*ent
+	tmp := slices.Clone(img[x : x+ent])
+	copy(img[x:x+ent], img[y:y+ent])
+	copy(img[y:y+ent], tmp)
+	if slices.IsSorted(loadVaddrs(t, img)) {
+		t.Fatal("the input is still in order")
+	}
+	f, err := Parse(slices.Clone(img))
+	if err != nil {
+		return // refused at parse: acceptable
+	}
+	if _, err := f.AddNeeded("libwithaverylongname.so.12"); err != nil {
+		return // refused: acceptable
+	}
+	if got := loadVaddrs(t, f.data); !slices.IsSorted(got) {
+		t.Errorf("PT_LOAD p_vaddr %#x after the growth are not ascending", got)
 	}
 }
