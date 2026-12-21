@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"math/bits"
 	"slices"
 )
 
@@ -600,19 +599,19 @@ func checkSegments(a, b *layout, f *File) {
 	}
 	sorted := slices.Clone(loads)
 	slices.SortFunc(sorted, func(x, y phdr) int { return cmp.Compare(x.vaddr, y.vaddr) })
-	// A PT_LOAD with p_memsz 0 maps no address (gABI: p_memsz may be zero), so it
-	// overlaps nothing; the end of every other one must not wrap the address
-	// space.
+	// Each PT_LOAD occupies what the loaders map (see loadSpan: a zero-size one
+	// at an address that is not page-aligned owns its page), and no end may wrap
+	// the address space.
 	var prevEnd uint64
-	for i, p := range sorted {
-		if p.memsz == 0 {
-			continue
-		}
-		end, carry := bits.Add64(p.vaddr, p.memsz, 0)
-		if carry != 0 {
+	for _, p := range sorted {
+		start, end, mapped, wrapped := loadSpan(p, b.page())
+		if wrapped {
 			b.vfail("PT_LOAD at %#x ends past the address space", p.vaddr)
 		}
-		if i > 0 && prevEnd > p.vaddr {
+		if !mapped {
+			continue
+		}
+		if prevEnd > start {
 			b.vfail("PT_LOADs overlap in memory at %#x", p.vaddr)
 		}
 		prevEnd = end

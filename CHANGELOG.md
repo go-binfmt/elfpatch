@@ -12,7 +12,9 @@
   verification then refuses the file, since its input mapped the table and its
   output does not: v0.10.1 wrote such files with `phnum` 0 on musl. A file whose
   input never mapped the table is still accepted. A PT_LOAD with `p_memsz` 0
-  maps nothing and is never in the way. A segment end that would wrap the
+  is in the way only as glibc and musl map it: at an address that is not
+  page-aligned it owns the page that holds it, at an aligned one it owns
+  nothing. A segment end that would wrap the
   address space (2^64) is refused, in the editor and in the
   verification.
 - A growth keeps the PT_LOAD entries in ascending p_vaddr order, as the ELF

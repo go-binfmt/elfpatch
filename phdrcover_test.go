@@ -184,19 +184,28 @@ func TestPhdrCoverRefusesAddressWrap(t *testing.T) {
 	l.coverPhdr(0x40, 0x1c8-0x40)
 }
 
-// verifyGrown does not count a PT_LOAD with p_memsz 0 as an overlap, even when
-// its address lies inside another PT_LOAD.
-func TestVerifyGrownIgnoresZeroSizeLoad(t *testing.T) {
+// verifyGrown accepts a PT_LOAD with p_memsz 0 at a page-aligned address inside
+// another PT_LOAD (the loaders map nothing for it) and refuses one at an
+// unaligned address (glibc and musl map the page that holds it).
+func TestVerifyGrownZeroSizeLoad(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		delta uint64 // added to the page-aligned start of the last PT_LOAD
+		want  string // "" = accepted
+	}{{"aligned", 0, ""}, {"unaligned", 1, "overlap"}} {
+		t.Run(c.name, func(t *testing.T) { zeroSizeLoad(t, c.delta, c.want) })
+	}
+}
+
+func zeroSizeLoad(t *testing.T, delta uint64, want string) {
 	eachClassOrder(t, func(t *testing.T, class int, be bool) {
 		s := abiSpec(class, be)
 		s.HdrLoad = true
 		s.Stack = 6
+		// the PT_GNU_STACK of the input becomes a PT_LOAD of size 0, so that the
+		// input and the output both carry it and only the edit's own changes differ
 		in := elfgen.BuildLayout(s)
-		f := mustParse(t, slices.Clone(in))
-		if _, err := f.SetExecStack(false); err != nil {
-			t.Fatal(err)
-		}
-		out := slices.Clone(f.data)
+		out := in
 		ef, _ := elf.NewFile(bytes.NewReader(out))
 		var last *elf.Prog
 		stack := -1
@@ -221,8 +230,8 @@ func TestVerifyGrownIgnoresZeroSizeLoad(t *testing.T) {
 			bo.PutUint32(h, uint32(elf.PT_LOAD))
 			bo.PutUint32(h[4:], 0)
 			bo.PutUint64(h[8:], 0)
-			bo.PutUint64(h[16:], last.Vaddr+1)
-			bo.PutUint64(h[24:], last.Vaddr+1)
+			bo.PutUint64(h[16:], last.Vaddr+delta)
+			bo.PutUint64(h[24:], last.Vaddr+delta)
 			bo.PutUint64(h[32:], 0)
 			bo.PutUint64(h[40:], 0)
 			bo.PutUint64(h[48:], 0)
@@ -230,30 +239,44 @@ func TestVerifyGrownIgnoresZeroSizeLoad(t *testing.T) {
 			h = out[uint64(bo.Uint32(out[0x1c:]))+uint64(stack)*uint64(bo.Uint16(out[0x2a:])):]
 			bo.PutUint32(h, uint32(elf.PT_LOAD))
 			bo.PutUint32(h[4:], 0)
-			bo.PutUint32(h[8:], uint32(last.Vaddr+1))
-			bo.PutUint32(h[12:], uint32(last.Vaddr+1))
+			bo.PutUint32(h[8:], uint32(last.Vaddr+delta))
+			bo.PutUint32(h[12:], uint32(last.Vaddr+delta))
 			bo.PutUint32(h[16:], 0)
 			bo.PutUint32(h[20:], 0)
 			bo.PutUint32(h[24:], 0)
 			bo.PutUint32(h[28:], 0)
 		}
-		f.data = out
-		if err := verifyGrown(in, out, f); err != nil && strings.Contains(err.Error(), "overlap") {
-			t.Errorf("a zero-size PT_LOAD is counted as an overlap: %v", err)
+		f := mustParse(t, slices.Clone(in))
+		if _, err := f.SetExecStack(false); err != nil {
+			t.Fatal(err)
+		}
+		err := verifyGrown(in, f.data, f)
+		switch {
+		case want == "" && err != nil:
+			t.Errorf("a zero-size PT_LOAD at an aligned address is refused: %v", err)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("want a refusal naming %q, got %v", want, err)
 		}
 	})
 }
 
-// A PT_LOAD with p_memsz 0 maps no address (gABI: it may be zero), so the
-// segment that holds the table is extended over it.
-func TestCoverPhdrIgnoresZeroSizeLoad(t *testing.T) {
+// A PT_LOAD with p_memsz 0 at a page-aligned address maps nothing, so the
+// segment that holds the table is extended over it; at an unaligned address
+// the loaders map its page, which is then in the way.
+func TestCoverPhdrZeroSizeLoad(t *testing.T) {
 	load := func(off, vaddr, filesz, memsz uint64) phdr {
 		return phdr{typ: ptLoad, off: off, vaddr: vaddr, filesz: filesz, memsz: memsz}
 	}
-	l := &layout{ph: []phdr{load(0, 0, 0x190, 0x190), load(0x1a0, 0x1a0, 0, 0)}}
-	l.coverPhdr(0x40, 0x1c8-0x40)
-	if l.ph[0].filesz != 0x1c8 {
-		t.Errorf("filesz %#x, want 0x1c8: a zero-size PT_LOAD is in the way", l.ph[0].filesz)
+	for _, c := range []struct {
+		name  string
+		vaddr uint64
+		want  uint64
+	}{{"aligned", 0x1000, 0x1c8}, {"unaligned", 0x1a0, 0x190}} {
+		l := &layout{ph: []phdr{load(0, 0, 0x190, 0x190), load(0x1a0, c.vaddr, 0, 0)}}
+		l.coverPhdr(0x40, 0x1c8-0x40)
+		if l.ph[0].filesz != c.want {
+			t.Errorf("%s: filesz %#x, want %#x", c.name, l.ph[0].filesz, c.want)
+		}
 	}
 }
 

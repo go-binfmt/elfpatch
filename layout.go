@@ -1142,8 +1142,8 @@ func (l *layout) dynEntSize() uint64 { return 2 * l.word() }
 // the honest answer until the table can be relocated instead (a follow-up).
 // A file whose input never mapped the table is left unchanged and accepted.
 //
-// A PT_LOAD with p_memsz 0 maps no address (the gABI allows a zero size), so it
-// is never in the way. A new end that would wrap the address space is refused.
+// A PT_LOAD with p_memsz 0 is in the way only as the loaders see it (see
+// loadSpan). A new end that would wrap the address space is refused.
 func (l *layout) coverPhdr(off, size uint64) {
 	for i := range l.ph {
 		p := &l.ph[i]
@@ -1159,13 +1159,37 @@ func (l *layout) coverPhdr(off, size uint64) {
 			l.fail("the PT_LOAD at %#x would end past the address space", p.vaddr)
 		}
 		for _, q := range l.ph {
-			if q.typ == ptLoad && q.memsz != 0 && q.vaddr > p.vaddr && top > q.vaddr {
+			if q.typ != ptLoad || q.vaddr <= p.vaddr {
+				continue
+			}
+			if start, _, mapped, _ := loadSpan(q, l.page()); mapped && top > start {
 				return
 			}
 		}
 		p.filesz, p.memsz = end, end
 		return
 	}
+}
+
+// loadSpan returns the addresses a PT_LOAD occupies as the loaders map it. The
+// gABI allows p_memsz 0, but glibc maps [ALIGN_DOWN(p_vaddr),
+// ALIGN_UP(p_vaddr+p_filesz)) (elf/dl-load.c, _dl_map_object_from_fd, read at
+// glibc-2.42) and musl [p_vaddr & -PAGE_SIZE, p_vaddr+p_memsz+PAGE_SIZE-1 &
+// -PAGE_SIZE) (ldso/dynlink.c, map_library, read at v1.2.6): a zero-size
+// segment at an address that is not page-aligned therefore owns the page that
+// holds it, and one at an aligned address owns nothing. ok is false for the
+// latter, and wrapped reports an end past 2^64.
+func loadSpan(p phdr, page uint64) (start, end uint64, mapped, wrapped bool) {
+	if p.memsz != 0 {
+		end, carry := bits.Add64(p.vaddr, p.memsz, 0)
+		return p.vaddr, end, true, carry != 0
+	}
+	if page == 0 || p.vaddr%page == 0 {
+		return 0, 0, false, false
+	}
+	start = p.vaddr - p.vaddr%page
+	end, carry := bits.Add64(start, page, 0)
+	return start, end, true, carry != 0
 }
 
 // phdrMapped reports whether a PT_LOAD maps the whole program header table
