@@ -599,10 +599,22 @@ func checkSegments(a, b *layout, f *File) {
 	}
 	sorted := slices.Clone(loads)
 	slices.SortFunc(sorted, func(x, y phdr) int { return cmp.Compare(x.vaddr, y.vaddr) })
-	for i := 1; i < len(sorted); i++ {
-		if sorted[i-1].vaddr+sorted[i-1].memsz > sorted[i].vaddr {
-			b.vfail("PT_LOADs overlap in memory at %#x", sorted[i].vaddr)
+	// Each PT_LOAD occupies what the loaders map (see loadSpan: a zero-size one
+	// at an address that is not page-aligned owns its page), and no end may wrap
+	// the address space.
+	var prevEnd uint64
+	for _, p := range sorted {
+		start, end, mapped, wrapped := loadSpan(p, b.page())
+		if wrapped {
+			b.vfail("PT_LOAD at %#x ends past the address space", p.vaddr)
 		}
+		if !mapped {
+			continue
+		}
+		if prevEnd > start {
+			b.vfail("PT_LOADs overlap in memory at %#x", p.vaddr)
+		}
+		prevEnd = end
 	}
 	// within returns the LOAD that holds [addr, addr+size) in its file part
 	// (or its memory image when mem is set).
@@ -617,6 +629,11 @@ func checkSegments(a, b *layout, f *File) {
 			}
 		}
 		return phdr{}, false
+	}
+	// A table that a PT_LOAD mapped must stay mapped: musl reports no program
+	// headers for a library whose table is outside every PT_LOAD.
+	if a.phdrMapped() && !b.phdrMapped() {
+		b.vfail("the program header table [%#x,+%#x) is no longer inside a PT_LOAD", b.phoff(), uint64(len(b.ph))*b.phentsize())
 	}
 	for i := 1; i < len(b.sh); i++ {
 		s := b.sh[i]

@@ -28,6 +28,11 @@ type LSpec struct {
 	Tail int
 	// NoPhdr leaves out PT_PHDR.
 	NoPhdr bool
+	// HdrLoad gives the file header and the program headers a PT_LOAD of their
+	// own, ending exactly at the end of the table (a linker script with
+	// PHDRS { hdr PT_LOAD FILEHDR PHDRS; }); the read-only tables follow in
+	// another PT_LOAD at the next page.
+	HdrLoad bool
 	// NullPhdr adds a last PT_NULL entry whose other members are junk: an
 	// offset and size far outside the file, a huge alignment, odd flags.
 	NullPhdr bool
@@ -177,8 +182,16 @@ func BuildLayout(s LSpec) []byte {
 	if s.SparePhdr {
 		nph++
 	}
+	if s.HdrLoad {
+		nph++
+	}
 	phEnd := ehdr + nph*phent
 	cur := phEnd
+	firstStart := 0
+	if s.HdrLoad {
+		cur = align(phEnd, page)
+		firstStart = cur
+	}
 	type sec struct {
 		name       string
 		nameOff    int
@@ -349,7 +362,10 @@ func BuildLayout(s LSpec) []byte {
 	if interp != nil {
 		ph(3, 4, interp.off, interp.size, interp.size, 1)
 	}
-	ph(1, 4, 0, firstEnd, firstEnd, page)
+	if s.HdrLoad {
+		ph(1, 4, 0, phEnd, phEnd, page)
+	}
+	ph(1, 4, firstStart, firstEnd-firstStart, firstEnd-firstStart, page)
 	ph(1, 5, text.off, text.size, text.size, page)
 	ph(1, 6, dynamic.off, rwEnd-dynamic.off, rwEnd-dynamic.off, page)
 	ph(2, 6, dynamic.off, dynamic.size, dynamic.size, w)

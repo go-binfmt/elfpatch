@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 )
 
@@ -1129,17 +1130,78 @@ func (l *layout) dynEntSize() uint64 { return 2 * l.word() }
 // without touching the segment, which after several growths can leave its tail
 // past the segment's end; extending a segment that has no memory-only tail
 // (memsz == filesz) costs nothing and keeps the table inside a mapping.
+//
+// It is called whether or not the file has a PT_PHDR: musl records the table
+// for dl_iterate_phdr only when a PT_LOAD maps it, and reports no program
+// headers at all otherwise, so an unwinder cannot find the library's
+// PT_GNU_EH_FRAME. When the segment cannot be extended (it has a memory-only
+// tail, or the next PT_LOAD starts before the new end) the table is left as
+// it is here, and verifyGrown then refuses the file when its input had the
+// table mapped and the output does not (the "adjacent" and "memtail" shapes):
+// the output of v0.10.1 for such a file had phnum 0 on musl, so refusing is
+// the honest answer until the table can be relocated instead (a follow-up).
+// A file whose input never mapped the table is left unchanged and accepted.
+//
+// A PT_LOAD with p_memsz 0 is in the way only as the loaders see it (see
+// loadSpan). A new end that would wrap the address space is refused.
 func (l *layout) coverPhdr(off, size uint64) {
 	for i := range l.ph {
 		p := &l.ph[i]
 		if p.typ != ptLoad || p.off > off || off >= p.off+p.filesz || p.memsz != p.filesz {
 			continue
 		}
-		if end := off + size - p.off; end > p.filesz {
-			p.filesz, p.memsz = end, end
+		end := off + size - p.off
+		if end <= p.filesz {
+			return
 		}
+		top, carry := bits.Add64(p.vaddr, end, 0)
+		if carry != 0 {
+			l.fail("the PT_LOAD at %#x would end past the address space", p.vaddr)
+		}
+		for _, q := range l.ph {
+			if q.typ != ptLoad || q.vaddr <= p.vaddr {
+				continue
+			}
+			if start, _, mapped, _ := loadSpan(q, l.page()); mapped && top > start {
+				return
+			}
+		}
+		p.filesz, p.memsz = end, end
 		return
 	}
+}
+
+// loadSpan returns the addresses a PT_LOAD occupies as the loaders map it. The
+// gABI allows p_memsz 0, but glibc maps [ALIGN_DOWN(p_vaddr),
+// ALIGN_UP(p_vaddr+p_filesz)) (elf/dl-load.c, _dl_map_object_from_fd, read at
+// glibc-2.42) and musl [p_vaddr & -PAGE_SIZE, p_vaddr+p_memsz+PAGE_SIZE-1 &
+// -PAGE_SIZE) (ldso/dynlink.c, map_library, read at v1.2.6): a zero-size
+// segment at an address that is not page-aligned therefore owns the page that
+// holds it, and one at an aligned address owns nothing. ok is false for the
+// latter, and wrapped reports an end past 2^64.
+func loadSpan(p phdr, page uint64) (start, end uint64, mapped, wrapped bool) {
+	if p.memsz != 0 {
+		end, carry := bits.Add64(p.vaddr, p.memsz, 0)
+		return p.vaddr, end, true, carry != 0
+	}
+	if page == 0 || p.vaddr%page == 0 {
+		return 0, 0, false, false
+	}
+	start = p.vaddr - p.vaddr%page
+	end, carry := bits.Add64(start, page, 0)
+	return start, end, true, carry != 0
+}
+
+// phdrMapped reports whether a PT_LOAD maps the whole program header table
+// from the file, which is what musl needs to report it to dl_iterate_phdr.
+func (l *layout) phdrMapped() bool {
+	size := uint64(len(l.ph)) * l.phentsize()
+	for _, p := range l.ph {
+		if p.typ == ptLoad && p.off <= l.phoff() && l.phoff()+size <= p.off+p.filesz {
+			return true
+		}
+	}
+	return false
 }
 
 // rewriteHeaders writes the program and section header tables and fixes the
@@ -1151,10 +1213,10 @@ func (l *layout) rewriteHeaders(phdrAddress uint64) {
 			l.ph[i].vaddr, l.ph[i].paddr = phdrAddress, phdrAddress
 			sz := uint64(len(l.ph)) * l.phentsize()
 			l.ph[i].filesz, l.ph[i].memsz = sz, sz
-			l.coverPhdr(l.phoff(), sz)
 			break
 		}
 	}
+	l.coverPhdr(l.phoff(), uint64(len(l.ph))*l.phentsize())
 	l.sortPhdrs()
 	pe := l.phentsize()
 	l.checkOff(l.phoff(), uint64(len(l.ph))*pe)
