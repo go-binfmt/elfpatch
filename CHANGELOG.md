@@ -7,9 +7,14 @@
   covered). On musl a table that no PT_LOAD maps is not recorded, so
   `dl_iterate_phdr` reports `phnum` 0 for the library and a C++ exception thrown
   through it aborts the process; glibc copies the table from the file and is
-  unaffected. When the next PT_LOAD is in the way the segment is left as it is.
-  The post-write verification refuses a file whose input mapped the table and
-  whose output does not.
+  unaffected. When the segment cannot be extended (a memory-only tail, or the
+  next PT_LOAD is in the way) it is left as it is, and the post-write
+  verification then refuses the file, since its input mapped the table and its
+  output does not: v0.10.1 wrote such files with `phnum` 0 on musl. A file whose
+  input never mapped the table is still accepted. A PT_LOAD with `p_memsz` 0
+  maps nothing and is never in the way. A segment end that would wrap the
+  address space (2^64) is refused, in the editor and in the
+  verification.
 - A growth keeps the PT_LOAD entries in ascending p_vaddr order, as the ELF
   gABI requires. patchelf sorts the whole table by p_paddr, which gives the same
   order wherever p_paddr and p_vaddr agree; on a file where they disagree

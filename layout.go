@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 )
 
@@ -1135,9 +1136,14 @@ func (l *layout) dynEntSize() uint64 { return 2 * l.word() }
 // headers at all otherwise, so an unwinder cannot find the library's
 // PT_GNU_EH_FRAME. When the segment cannot be extended (it has a memory-only
 // tail, or the next PT_LOAD starts before the new end) the table is left as
-// it is: refusing would break files that glibc, which copies the table from
-// the file, still loads; verifyGrown refuses only a file whose input had the
-// table mapped and the output does not.
+// it is here, and verifyGrown then refuses the file when its input had the
+// table mapped and the output does not (the "adjacent" and "memtail" shapes):
+// the output of v0.10.1 for such a file had phnum 0 on musl, so refusing is
+// the honest answer until the table can be relocated instead (a follow-up).
+// A file whose input never mapped the table is left unchanged and accepted.
+//
+// A PT_LOAD with p_memsz 0 maps no address (the gABI allows a zero size), so it
+// is never in the way. A new end that would wrap the address space is refused.
 func (l *layout) coverPhdr(off, size uint64) {
 	for i := range l.ph {
 		p := &l.ph[i]
@@ -1148,8 +1154,12 @@ func (l *layout) coverPhdr(off, size uint64) {
 		if end <= p.filesz {
 			return
 		}
+		top, carry := bits.Add64(p.vaddr, end, 0)
+		if carry != 0 {
+			l.fail("the PT_LOAD at %#x would end past the address space", p.vaddr)
+		}
 		for _, q := range l.ph {
-			if q.typ == ptLoad && q.vaddr > p.vaddr && p.vaddr+end > q.vaddr {
+			if q.typ == ptLoad && q.memsz != 0 && q.vaddr > p.vaddr && top > q.vaddr {
 				return
 			}
 		}

@@ -79,42 +79,121 @@ func TestGrownProgramHeadersStayMapped(t *testing.T) {
 // verifyGrown refuses a grown file that no longer maps its table when the input
 // did, and accepts one that never did.
 func TestVerifyGrownChecksTableCoverage(t *testing.T) {
-	s := abiSpec(64, false)
-	s.NoPhdr = true
-	s.HdrLoad = true
-	in := elfgen.BuildLayout(s)
-	f := mustParse(t, slices.Clone(in))
-	if _, err := f.SetExecStack(false); err != nil {
-		t.Fatal(err)
+	eachClassOrder(t, func(t *testing.T, class int, be bool) {
+		s := abiSpec(class, be)
+		s.NoPhdr = true
+		s.HdrLoad = true
+		in := elfgen.BuildLayout(s)
+		f := mustParse(t, slices.Clone(in))
+		if _, err := f.SetExecStack(false); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyGrown(in, f.data, f); err != nil {
+			t.Fatalf("a correct growth is refused: %v", err)
+		}
+		// put the first PT_LOAD back to its input size: the table is out of it
+		ef, _ := elf.NewFile(bytes.NewReader(in))
+		var first *elf.Prog
+		for _, p := range ef.Progs {
+			if p.Type == elf.PT_LOAD {
+				first = p
+				break
+			}
+		}
+		bad := slices.Clone(f.data)
+		setLoadSizes(t, bad, 0, first.Filesz, first.Filesz)
+		f.data = bad
+		err := verifyGrown(in, bad, f)
+		if err == nil || !strings.Contains(err.Error(), "no longer inside a PT_LOAD") {
+			t.Errorf("want a refusal naming the table, got %v", err)
+		}
+	})
+}
+
+// setLoadSizes sets p_filesz and p_memsz of the first PT_LOAD of img whose
+// p_offset is off.
+func setLoadSizes(t *testing.T, img []byte, off, filesz, memsz uint64) {
+	t.Helper()
+	var bo binary.ByteOrder = binary.LittleEndian
+	if img[5] == byte(elf.ELFDATA2MSB) {
+		bo = binary.BigEndian
 	}
-	if err := verifyGrown(in, f.data, f); err != nil {
-		t.Fatalf("a correct growth is refused: %v", err)
+	is64 := img[4] == byte(elf.ELFCLASS64)
+	var phoff, ent, num uint64
+	if is64 {
+		phoff, ent, num = bo.Uint64(img[0x20:]), uint64(bo.Uint16(img[0x36:])), uint64(bo.Uint16(img[0x38:]))
+	} else {
+		phoff, ent, num = uint64(bo.Uint32(img[0x1c:])), uint64(bo.Uint16(img[0x2a:])), uint64(bo.Uint16(img[0x2c:]))
 	}
-	// put the first PT_LOAD back to its input size: the table is out of it
-	bad := slices.Clone(f.data)
-	ef, _ := elf.NewFile(bytes.NewReader(in))
-	var first *elf.Prog
-	for _, p := range ef.Progs {
-		if p.Type == elf.PT_LOAD {
-			first = p
-			break
+	for i := uint64(0); i < num; i++ {
+		h := img[phoff+i*ent:]
+		if bo.Uint32(h) != uint32(elf.PT_LOAD) {
+			continue
+		}
+		if is64 && bo.Uint64(h[8:]) == off {
+			bo.PutUint64(h[32:], filesz)
+			bo.PutUint64(h[40:], memsz)
+			return
+		}
+		if !is64 && uint64(bo.Uint32(h[4:])) == off {
+			bo.PutUint32(h[16:], uint32(filesz))
+			bo.PutUint32(h[20:], uint32(memsz))
+			return
 		}
 	}
-	phoff := binary.LittleEndian.Uint64(bad[0x20:])
-	ent := uint64(binary.LittleEndian.Uint16(bad[0x36:]))
-	bad2 := slices.Clone(bad)
-	for i := uint64(0); i < uint64(binary.LittleEndian.Uint16(bad[0x38:])); i++ {
-		h := bad2[phoff+i*ent:]
-		if binary.LittleEndian.Uint32(h) == uint32(elf.PT_LOAD) && binary.LittleEndian.Uint64(h[8:]) == 0 {
-			binary.LittleEndian.PutUint64(h[32:], first.Filesz)
-			binary.LittleEndian.PutUint64(h[40:], first.Filesz)
-			break
+	t.Fatal("no PT_LOAD at that offset")
+}
+
+// A hostile PT_LOAD that ends at 2^64 must be refused by the verification and
+// by coverPhdr, not accepted with a segment that wraps the address space.
+func TestPhdrCoverRefusesAddressWrap(t *testing.T) {
+	eachClassOrder(t, func(t *testing.T, class int, be bool) {
+		s := abiSpec(class, be)
+		s.HdrLoad = true
+		in := elfgen.BuildLayout(s)
+		f := mustParse(t, slices.Clone(in))
+		if _, err := f.SetExecStack(false); err != nil {
+			t.Fatal(err)
 		}
+		if class == 64 {
+			bad := slices.Clone(f.data)
+			ef, _ := elf.NewFile(bytes.NewReader(bad))
+			var last *elf.Prog
+			for _, p := range ef.Progs {
+				if p.Type == elf.PT_LOAD {
+					last = p
+				}
+			}
+			// ends at 2^64 + 0x10: the sum wraps to 0x10
+			setLoadSizes(t, bad, last.Off, last.Filesz, -last.Vaddr+0x10)
+			f.data = bad
+			err := verifyGrown(in, bad, f)
+			if err == nil || !strings.Contains(err.Error(), "past the address space") {
+				t.Errorf("verifyGrown: want a wrap refusal, got %v", err)
+			}
+		}
+	})
+
+	l := &layout{ph: []phdr{{typ: ptLoad, filesz: 0x190, memsz: 0x190, vaddr: ^uint64(0) - 0x100}}}
+	defer func() {
+		le, ok := recover().(layoutError)
+		if !ok || !strings.Contains(le.err.Error(), "past the address space") {
+			t.Errorf("coverPhdr: want a wrap refusal, got %v", le)
+		}
+	}()
+	l.coverPhdr(0x40, 0x1c8-0x40)
+}
+
+// A PT_LOAD with p_memsz 0 maps no address (gABI: it may be zero), so the
+// segment that holds the table is extended over it.
+func TestCoverPhdrIgnoresZeroSizeLoad(t *testing.T) {
+	load := func(off, vaddr, filesz, memsz uint64) phdr {
+		return phdr{typ: ptLoad, off: off, vaddr: vaddr, filesz: filesz, memsz: memsz}
 	}
-	f.data = bad2
-	err := verifyGrown(in, bad2, f)
-	if err == nil || !strings.Contains(err.Error(), "no longer inside a PT_LOAD") {
-		t.Errorf("want a refusal naming the table, got %v", err)
+	l := &layout{ph: []phdr{load(0, 0, 0x190, 0x190), load(0x1a0, 0x1a0, 0, 0)}}
+	l.coverPhdr(0x40, 0x1c8-0x40)
+	if l.ph[0].filesz != 0x1c8 {
+		t.Errorf("filesz %#x, want 0x1c8: a zero-size PT_LOAD is in the way", l.ph[0].filesz)
 	}
 }
 
