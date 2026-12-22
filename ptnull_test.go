@@ -65,7 +65,7 @@ func TestVerifierPtNullMultiset(t *testing.T) {
 				h := *f // the editor's image is the altered one, so the byte comparison passes
 				h.data = g.data
 				err := verifyGrown(img, g.data, &h)
-				if !errors.Is(err, ErrVerify) || !strings.Contains(err.Error(), "flags or alignment changed") {
+				if !errors.Is(err, ErrVerify) || !strings.Contains(err.Error(), "flags changed, or alignment changed") {
 					t.Errorf("class %d be %v entry %d altered: %v, want a verification error", class, be, i, err)
 				}
 			}
