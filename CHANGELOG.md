@@ -1,11 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- Text only, no behaviour change. The post-write verification's refusal for a
+  segment's flags or alignment now states the condition it tests. The budget
+  paragraph of v0.11.0 says what the code does (a budget for the `File`'s own
+  work, one per layout, one per query). Correction to the v0.10.0 entry below,
+  which is restored to its released wording: in the current code
+  `SetExecStack` on a file with no PT_GNU_STACK and no spare PT_NULL rewrites
+  the program header table (a new PT_GNU_STACK and usually a new PT_LOAD to map
+  the moved table, as patchelf does; the first PT_LOAD is extended only in a
+  file that has a PT_PHDR), and an ET_EXEC with neither header is still
+  refused, because none can grow here.
+
 ## Unreleased (planned v0.11.0)
 
 - Bounds the work a hostile ELF file can cause, in the post-write verification
-  and in the editor, with one budget (`max(8 units x file size, 1 MiB)`) per
-  CALL: each public edit starts a fresh one (nested edits and `adopt` growth
-  spend the running edit's), each query has its own, and nothing is kept on
+  and in the editor, with budgets of `max(8 units x file size, 1 MiB)`: each
+  public edit starts a fresh one for the `File`'s own work (nested edits and
+  `adopt` growth spend the running edit's); each layout an edit builds (the one
+  it edits and the two the post-write verification loads) has its own, sized by
+  its own image; each query has its own. Nothing is kept on
   the `File`, so any number of calls on one file succeeds and concurrent
   readers share no state. A refusal is `ErrCorrupt`; `SetRpath` returns it
   instead of a verification failure. `ShrinkRpath` probes have their own
@@ -49,12 +64,12 @@
 
 - `SetExecStack` and `--set-execstack` / `--clear-execstack` on a file with no
   PT_GNU_STACK and no spare PT_NULL no longer fail with ErrNoSpace: the program
-  header table is rewritten: the file gets a new PT_GNU_STACK and usually a new
-  PT_LOAD as well (to map the moved table), as patchelf does. The first PT_LOAD
-  is extended only in a file that has a PT_PHDR. An ET_EXEC with neither header
-  is still refused, because none can grow here.
+  header table grows by one entry and a PT_GNU_STACK is appended, as patchelf
+  does. An ET_EXEC whose table cannot grow is still refused.
 - Every public editing method is all-or-nothing: an edit that returns an error
-  leaves the File (bytes and parsed state) as it was. The undo journal is append-only (one record per
+  leaves the File (bytes and parsed state) as it was. A growth no longer makes a
+  second copy of the image (200 MiB, one `AddNeeded`: 421 MB allocated before
+  this fix, 211 MB after). The undo journal is append-only (one record per
   write, undone in reverse), so its cost does not depend on the order of the
   offsets a file chooses; each edit writes each range a bounded number of times.
   A panic that unwinds through an edit rolls the File back and is then raised

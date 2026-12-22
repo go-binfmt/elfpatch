@@ -1233,14 +1233,20 @@ func (l *layout) coverPhdr(off, size uint64) {
 	}
 }
 
-// loadSpan returns the addresses a PT_LOAD occupies as the loaders map it. The
+// loadSpan returns the span of addresses [start, end) a PT_LOAD occupies as the
+// loaders map it. For p_memsz != 0 that is [p_vaddr, p_vaddr+p_memsz), not
+// page-aligned; for p_memsz 0 at an unaligned p_vaddr it is the one page that
+// holds p_vaddr. The
 // gABI allows p_memsz 0, but glibc maps [ALIGN_DOWN(p_vaddr),
 // ALIGN_UP(p_vaddr+p_filesz)) (elf/dl-load.c, _dl_map_object_from_fd, read at
 // glibc-2.42) and musl [p_vaddr & -PAGE_SIZE, p_vaddr+p_memsz+PAGE_SIZE-1 &
 // -PAGE_SIZE) (ldso/dynlink.c, map_library, read at v1.2.6): a zero-size
 // segment at an address that is not page-aligned therefore owns the page that
-// holds it, and one at an aligned address owns nothing. ok is false for the
-// latter, and wrapped reports an end past 2^64.
+// holds it, and one at an aligned address owns nothing.
+//
+// mapped is false for a zero-size segment at an aligned address (or when page
+// is 0), and start and end are then meaningless. wrapped is true when the end
+// is past 2^64: end is then the sum modulo 2^64, and the span must not be used.
 func loadSpan(p phdr, page uint64) (start, end uint64, mapped, wrapped bool) {
 	if p.memsz != 0 {
 		end, carry := bits.Add64(p.vaddr, p.memsz, 0)

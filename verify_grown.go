@@ -888,7 +888,7 @@ func checkSegments(a, b *layout, f *File) {
 		for i, x := range xs {
 			y := ys[i]
 			if x.flags != y.flags || x.align != y.align && !moves[typ] {
-				b.vfail("segment type %#x: flags or alignment changed", typ)
+				b.vfail("segment type %#x: flags changed, or alignment changed in a type whose alignment may not move", typ)
 			}
 			if !moves[typ] && (x.vaddr != y.vaddr || x.memsz != y.memsz || x.filesz != y.filesz) {
 				b.vfail("segment type %#x: address or size changed", typ)
