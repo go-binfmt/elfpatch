@@ -29,6 +29,15 @@ type LSpec struct {
 	// Tail adds a non-allocated tail section of this many bytes after the
 	// writable segment, so that the file no longer ends in it.
 	Tail int
+	// TailName names the Tail section (default ".comment"), TailFlags are its
+	// sh_flags (default 0: not allocated).
+	TailName  string
+	TailFlags uint64
+	// NoteName names the Notes section (default ".note.gnu.build-id").
+	NoteName string
+	// Group adds a SHT_GROUP section after the Tail one, with two members:
+	// the .shstrtab (a section after every other) and the .data section.
+	Group bool
 	// NoPhdr leaves out PT_PHDR.
 	NoPhdr bool
 	// HdrLoad gives the file header and the program headers a PT_LOAD of their
@@ -220,7 +229,11 @@ func BuildLayout(s LSpec) []byte {
 		interp = newSec(".interp", 1, 2, len(s.Interp)+1, 1)
 	}
 	if s.Notes {
-		note = newSec(".note.gnu.build-id", 7, 2, 36, 4)
+		name := s.NoteName
+		if name == "" {
+			name = ".note.gnu.build-id"
+		}
+		note = newSec(name, 7, 2, 36, 4)
 	}
 	var reginfo *sec
 	if s.Mips && s.Class == 32 { // o32: .reginfo and its PT_MIPS_REGINFO
@@ -270,14 +283,22 @@ func BuildLayout(s LSpec) []byte {
 	}
 	dynLen := nd * dynent
 	dynamic := newSec(".dynamic", 6, 3, dynLen, w)
-	_ = newSec(".data", 1, 3, 16, 8)
+	data := newSec(".data", 1, 3, 16, 8)
 	var rld *sec
 	if s.Mips {
 		rld = newSec(".rld_map", 1, 3, w, w)
 	}
 	rwEnd := cur
+	var group *sec
 	if s.Tail > 0 {
-		_ = newSec(".comment", 1, 0, s.Tail, 1)
+		name := s.TailName
+		if name == "" {
+			name = ".comment"
+		}
+		_ = newSec(name, 1, s.TailFlags, s.Tail, 1)
+	}
+	if s.Group {
+		group = newSec(".group", 0x11, 0, 12, 4)
 	}
 	shstr := newSec(".shstrtab", 3, 0, 0, 1)
 	// .shstrtab names itself too; sizes are known now.
@@ -493,6 +514,13 @@ func BuildLayout(s LSpec) []byte {
 		o.PutUint32(v[16+8:], uint32(verAux))
 	}
 	copy(b[shstr.off:], names)
+	if group != nil {
+		g := b[group.off:]
+		o.PutUint32(g, 1) // GRP_COMDAT
+		o.PutUint32(g[4:], uint32(shstr.idx))
+		o.PutUint32(g[8:], uint32(data.idx))
+		group.entsize = 4
+	}
 	if note != nil {
 		n := b[note.off:]
 		o.PutUint32(n, 4)      // namesz

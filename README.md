@@ -178,9 +178,16 @@ now carrying the reason.
 | `--clear-symbol-version SYM` | repeatable; writes `VER_NDX_GLOBAL` (1) into `.gnu.version` for every `.dynsym` entry named SYM, in place (file size unchanged); entries already at 1 are left alone. **Differs** from patchelf 0.18.0 (black-box oracle, Debian `0.18.0-1.4`): an unknown SYM, an empty SYM, and a file without `.gnu.version` are all refused with nothing written (patchelf silently succeeds on an unknown name, and an empty name matches symbol 0 and rewrites its entry; it refuses a file without the section too). The edit is atomic: one unknown name among several refuses all |
 
 A file carrying a `.note.nixos.ldcache` note is edited in place with the note kept.
-When an edit **grows** the file the note is dropped (section removed, later section
-indices, `sh_link`, `sh_info` and `e_shstrndx` renumbered), because its contents describe
-the old layout; this follows what issue #16 reports of patchelf 0.19.3. **Not confirmed
+When an edit **grows** the file the note is dropped (section header removed; later section
+indices, `sh_link`, `sh_info`, `e_shstrndx`, `st_shndx` and `SHT_GROUP` members renumbered),
+because its contents describe the old layout; this follows what issue #16 reports of
+patchelf 0.19.3. Only the form `patchelf --build-resolution-cache` writes, a section the
+loader does not see (not `SHF_ALLOC`, outside every `PT_NOTE`), is handled: an allocated
+note, or one inside a `PT_NOTE`, keeps the refusal (`... growing it is not supported`,
+nothing written), as does a section group or a section that links to the note. An edit
+that stays in place keeps the note even when it changes how libraries resolve
+(`--replace-needed`, `--set-rpath`): the note is then stale, exactly as with patchelf
+0.18.0; rebuild it with patchelf if the cache matters. **Not confirmed
 against the oracle**: patchelf 0.18.0, the version available for the differential
 tests, keeps the note on growth, so the tests pin elfpatch's behaviour only
 (`TestResolutionCacheDroppedOnGrowth`).

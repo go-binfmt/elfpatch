@@ -183,6 +183,35 @@ func TestClearSymbolVersionAgainstPatchelf(t *testing.T) {
 	})
 }
 
+// An ALLOCATED .note.nixos.ldcache is mapped, and the linker puts it in the
+// PT_NOTE next to the build-id: growth refuses it with the cache's own message
+// (not a PT_NOTE normalisation error), -pie and -no-pie, nothing written.
+func TestAllocatedResolutionCacheRefusedOnGrowth(t *testing.T) {
+	need(t, "gcc", "readelf")
+	dir := symverFixtures(t)
+	if err := os.WriteFile(filepath.Join(dir, "note.s"), []byte(".section .note.nixos.ldcache,\"a\",@note\n.balign 4\n.long 4, 4, 1\n.asciz \"ldc\"\n.long 7\n.section .note.GNU-stack,\"\",@progbits\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, pie := range []string{"-pie", "-no-pie"} {
+		t.Run(pie, func(t *testing.T) {
+			sh(t, dir, "gcc", pie, "-o", "ac", "main.c", "note.s", "-L.", "-lv", "-Wl,-rpath,$ORIGIN")
+			if !strings.Contains(sh(t, dir, "readelf", "-S", "-W", "ac"), ".note.nixos.ldcache") {
+				t.Fatal("setup: the note is missing")
+			}
+			orig, _ := os.ReadFile(filepath.Join(dir, "ac"))
+			_, err := elfpatch.Patch(filepath.Join(dir, "ac"), elfpatch.Options{}, func(f *elfpatch.File) ([]elfpatch.Change, error) {
+				return f.SetRpath(growRpath, false)
+			})
+			if err == nil || !strings.Contains(err.Error(), "growing it is not supported") {
+				t.Fatalf("got %v, want the resolution-cache refusal", err)
+			}
+			if now, _ := os.ReadFile(filepath.Join(dir, "ac")); !bytes.Equal(orig, now) {
+				t.Fatal("the file changed although the edit was refused")
+			}
+		})
+	}
+}
+
 func TestResolutionCacheDroppedOnGrowth(t *testing.T) {
 	need(t, "gcc", "readelf", "objcopy")
 	dir := symverFixtures(t)
