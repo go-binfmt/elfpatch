@@ -26,6 +26,15 @@
   Against patchelf 0.18.0 the renamed symbol sets are equal and the renamed
   programs run; the bytes differ (layout), and patchelf ignores an unknown OLD.
   Fuzz targets: `FuzzParseRenameMap`, `FuzzRenameHash`, `FuzzRenameImage`.
+- The reorder follows only what it knows holds `.dynsym` indices (`.hash`,
+  `.gnu.hash`, `.gnu.version`, `SHT_REL`/`SHT_RELA`), so it refuses, with
+  nothing written: any other section tied to `.dynsym` (an allow-list), Android
+  packed relocations (`SHT_ANDROID_REL[A]`, `DT_ANDROID_*`), `SHT_CREL`/
+  `DT_CREL`, `SHT_SUNW_syminfo`/`DT_SYMINFO`, any OS-range dynamic tag that is
+  not on a short list of those toolchains write, and a `.gnu.hash` whose second
+  shift is 32 or more (C masks the count, Go's `>>` gives 0). The constants for
+  the Android, SYMINFO and CREL types and tags are from the public headers as
+  remembered, not read from a source opened for this change.
 - `--build-resolution-cache` stays unsupported.
 
 ## Unreleased (issue #16, part 1)

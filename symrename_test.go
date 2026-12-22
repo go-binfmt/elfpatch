@@ -514,6 +514,123 @@ func TestRenameRefusesAMalformedGNUHash(t *testing.T) {
 	}
 }
 
+// setSectionType rewrites sh_type of the named section of a 64-bit
+// little-endian generated image.
+func setSectionType(t *testing.T, img []byte, name string, typ uint32) {
+	t.Helper()
+	ef, err := elf.NewFile(bytes.NewReader(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, s := range ef.Sections {
+		if s.Name == name {
+			at := int(binary.LittleEndian.Uint64(img[0x28:])) + i*64 + 4
+			binary.LittleEndian.PutUint32(img[at:], typ)
+			return
+		}
+	}
+	t.Fatalf("no %s", name)
+}
+
+// Something that holds .dynsym indices and that the reorder cannot follow is
+// refused, whatever its type: an allow-list, not a list of the known culprits.
+func TestRenameRefusesWhatMayHoldSymbolIndices(t *testing.T) {
+	const soname, rela, relasz = 14, 7, 8
+	for _, c := range []struct {
+		name string
+		edit func(t *testing.T, img []byte)
+	}{
+		{"Android packed relocations", func(t *testing.T, img []byte) {
+			setSectionType(t, img, ".rela.dyn", 0x60000002)
+			setDynTag(t, img, rela, 0x60000011)
+			setDynTag(t, img, relasz, 0x60000012)
+		}},
+		{"an unknown section type tied to .dynsym", func(t *testing.T, img []byte) {
+			setSectionType(t, img, ".rela.dyn", 0x6fff0001)
+		}},
+		{"an unknown section type tied to .dynsym that nothing points at", func(t *testing.T, img []byte) {
+			ef, err := elf.NewFile(bytes.NewReader(img))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var dynsym, interp int
+			for i, s := range ef.Sections {
+				switch s.Name {
+				case ".dynsym":
+					dynsym = i
+				case ".interp":
+					interp = i
+				}
+			}
+			binary.LittleEndian.PutUint32(img[int(binary.LittleEndian.Uint64(img[0x28:]))+interp*64+40:], uint32(dynsym))
+			setSectionType(t, img, ".interp", 0x6fff0001)
+		}},
+		{"SHT_SUNW_syminfo", func(t *testing.T, img []byte) { setSectionType(t, img, ".shstrtab", 0x6ffffffc) }},
+		{"SHT_CREL", func(t *testing.T, img []byte) { setSectionType(t, img, ".shstrtab", 0x40000020) }},
+		{"DT_SYMINFO", func(t *testing.T, img []byte) { setDynTag(t, img, soname, 0x6ffffeff) }},
+		{"DT_ANDROID_RELA", func(t *testing.T, img []byte) { setDynTag(t, img, soname, 0x60000011) }},
+		{"DT_CREL", func(t *testing.T, img []byte) { setDynTag(t, img, soname, 38) }},
+		{"an unknown OS tag", func(t *testing.T, img []byte) { setDynTag(t, img, soname, 0x6ffff000) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			img := elfgen.BuildLayout(renameSpec(64, false, 3))
+			c.edit(t, img)
+			orig := bytes.Clone(img)
+			f, err := Parse(img)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cs, err := f.RenameDynamicSymbols(map[string]string{"a2": "zz_renamed_long_name_2", "a5": "q5", "imp1": "imp1_renamed", "a9": "a1_"})
+			if err == nil || len(cs) != 0 {
+				t.Fatalf("accepted: %v, %v", cs, err)
+			}
+			if !bytes.Equal(f.Bytes(), orig) {
+				t.Error("the image changed although the edit was refused")
+			}
+		})
+	}
+}
+
+// The tags every current toolchain writes are not refused.
+func TestDynTagKeepsSymbolIndices(t *testing.T) {
+	for _, tag := range []int64{0, 1, 14, 0x6ffffef5, 0x6ffffff0, 0x6ffffff9, 0x6ffffffb, 0x6ffffffe, 0x6fffffff, 0x70000001, 0x7000000d} {
+		if !dynTagKeepsSymbolIndices(tag) {
+			t.Errorf("tag %#x refused", tag)
+		}
+	}
+	for _, tag := range []int64{38, 0x6000000d, 0x6000000f, 0x60000012, 0x6ffffeff, 0x6ffffdfe, 0x6ffffefa} {
+		if dynTagKeepsSymbolIndices(tag) {
+			t.Errorf("tag %#x accepted", tag)
+		}
+	}
+}
+
+// A second shift of 32 or more is a shift by the count mod 32 in C and by the
+// whole width in Go: the two disagree, so it is refused.
+func TestRenameRefusesAGNUHashShiftOfThirtyTwo(t *testing.T) {
+	for _, shift := range []uint32{32, 33, 1 << 31} {
+		img := elfgen.BuildLayout(renameSpec(64, false, 3))
+		binary.LittleEndian.PutUint32(img[sectionOffset(t, img, ".gnu.hash")+12:], shift)
+		orig := bytes.Clone(img)
+		f, err := Parse(img)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.RenameDynamicSymbols(map[string]string{"a1": "x1"}); err == nil {
+			t.Errorf("shift %d accepted", shift)
+		}
+		if !bytes.Equal(f.Bytes(), orig) {
+			t.Errorf("shift %d: the image changed although the edit was refused", shift)
+		}
+	}
+	img := elfgen.BuildLayout(renameSpec(64, false, 3))
+	binary.LittleEndian.PutUint32(img[sectionOffset(t, img, ".gnu.hash")+12:], 31)
+	f, _ := Parse(img)
+	if _, err := f.RenameDynamicSymbols(map[string]string{"a1": "x1"}); err != nil {
+		t.Errorf("shift 31 refused: %v", err)
+	}
+}
+
 // A file without .gnu.version is renamed and reordered all the same.
 func TestRenameWithoutAVersionTable(t *testing.T) {
 	spec := renameSpec(64, false, 3)

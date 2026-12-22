@@ -46,6 +46,14 @@ const (
 	shtHash        = 5
 	shtGNUHash     = 0x6ffffff6
 	shtSymtabShndx = 18
+
+	// Section types and dynamic tags that hold .dynsym indices and that a
+	// reorder cannot follow (see checkMovable).
+	shtAndroidRel  = 0x60000001
+	shtAndroidRela = 0x60000002
+	shtSUNWSyminfo = 0x6ffffffc
+	shtCrel        = 0x40000020
+	dtCrel         = 38
 	emMipsRS3LE    = 10
 
 	dtPltrelsz = 2
@@ -371,6 +379,10 @@ func (l *layout) gnuParams(s shdr, count uint64) gnuParams {
 	p := gnuParams{ws: l.word()}
 	p.nb, p.symndx = l.order.Uint32(b), l.order.Uint32(b[4:])
 	p.maskwords, p.shift2 = l.order.Uint32(b[8:]), l.order.Uint32(b[12:])
+	if p.shift2 >= 32 {
+		// C masks the shift count, Go's >> gives 0: the two would disagree.
+		l.fail(".gnu.hash has a second shift of %d, at most 31 is supported", p.shift2)
+	}
 	if p.nb == 0 || p.maskwords == 0 || p.maskwords&(p.maskwords-1) != 0 {
 		l.fail(".gnu.hash has %d buckets and %d Bloom words, neither may be zero and the Bloom size is a power of 2", p.nb, p.maskwords)
 	}
@@ -394,10 +406,17 @@ func (f *File) checkMovable(l *layout, ds shdr, di int, symndx uint32) (relocs [
 	w := l.word()
 	for i := 1; i < len(l.sh); i++ {
 		s := l.sh[i]
+		switch s.typ {
+		case shtAndroidRel, shtAndroidRela, shtCrel, shtSUNWSyminfo:
+			// Whatever its link says, these hold .dynsym indices too.
+			l.fail("%s (type %#x) holds symbol indices; reordering .dynsym is not supported", l.secName(i), s.typ)
+		}
 		if int(s.link) != di {
 			continue
 		}
 		switch s.typ {
+		case shtHash, shtGNUHash, shtGNUVersym:
+			// rebuilt or permuted by planRename itself
 		case shtSymtabShndx:
 			l.fail("%s indexes .dynsym; reordering it is not supported", l.secName(i))
 		case shtRel, shtRela:
@@ -409,6 +428,11 @@ func (f *File) checkMovable(l *layout, ds shdr, di int, symndx uint32) (relocs [
 				l.bad("%s is malformed (entry size %d, size %d)", l.secName(i), s.entsize, s.size)
 			}
 			relocs = append(relocs, i)
+		default:
+			// An allow-list: a section tied to .dynsym whose type is unknown
+			// here may hold symbol indices that would be left naming the
+			// wrong symbols.
+			l.fail("%s (type %#x) is tied to .dynsym and may hold symbol indices; reordering it is not supported", l.secName(i), s.typ)
 		}
 	}
 	// A relocation table the dynamic section points at must be one of those, or
@@ -417,6 +441,9 @@ func (f *File) checkMovable(l *layout, ds shdr, di int, symndx uint32) (relocs [
 		var addr = map[int64]uint64{}
 		for _, e := range l.dynList(l.sh[dyn]) {
 			addr[e.tag] = e.val
+			if !dynTagKeepsSymbolIndices(e.tag) {
+				l.fail("the dynamic tag %#x may reference .dynsym indices; reordering it is not supported", e.tag)
+			}
 		}
 		for _, t := range [][2]int64{{dtRela, dtRelasz}, {dtRel, dtRelsz}, {dtJmprel, dtPltrelsz}} {
 			a, sz := addr[t[0]], addr[t[1]]
@@ -437,6 +464,33 @@ func (f *File) checkMovable(l *layout, ds shdr, di int, symndx uint32) (relocs [
 		}
 	}
 	return relocs
+}
+
+// dynTagKeepsSymbolIndices reports whether a dynamic entry of this tag is
+// known NOT to reference .dynsym indices, so that reordering the table leaves
+// it valid. Generic tags below the OS range and the processor range are
+// addresses, sizes and flags; the relocation tables are checked apart. In the
+// OS range only the tags every current toolchain writes are accepted: Android
+// packed relocations, DT_SYMINFO, DT_GNU_CONFLICT (relocations with symbol
+// indices) and an unknown tag are refused. The generic DT_CREL is refused.
+func dynTagKeepsSymbolIndices(tag int64) bool {
+	switch {
+	case tag == dtCrel:
+		return false
+	case tag >= 0x6000000d && tag <= 0x6fffffff:
+		switch tag {
+		case 0x6ffffef5, // DT_GNU_HASH
+			0x6ffffef6, 0x6ffffef7, // DT_TLSDESC_PLT, DT_TLSDESC_GOT
+			0x6ffffff0,             // DT_VERSYM
+			0x6ffffff9, 0x6ffffffa, // DT_RELACOUNT, DT_RELCOUNT
+			0x6ffffffb,             // DT_FLAGS_1
+			0x6ffffffc, 0x6ffffffd, // DT_VERDEF, DT_VERDEFNUM
+			0x6ffffffe, 0x6fffffff: // DT_VERNEED, DT_VERNEEDNUM
+			return true
+		}
+		return false
+	}
+	return true
 }
 
 // permuteVersym moves the entries of .gnu.version with their symbols.
