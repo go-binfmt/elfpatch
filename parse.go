@@ -183,6 +183,11 @@ type File struct {
 	stackNew      bool // PT_GNU_STACK was added by growing the program header table
 	stackTaken    phdr // the PT_NULL entry that became PT_GNU_STACK, as it was (stackFromNull)
 
+	// versymCleared lists the .gnu.version entries ClearSymbolVersion set to
+	// VER_NDX_GLOBAL, for the verifier of a grown file. A slice, not a map: the
+	// transaction restores *f, and a map would be shared with the saved copy.
+	versymCleared []uint32
+
 	// Growth bookkeeping (phase 2). grown is set once an edit rewrote the
 	// layout: data is then a new image, and the verifier judges it by
 	// structure instead of by declared byte ranges.

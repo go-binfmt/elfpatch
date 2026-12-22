@@ -23,6 +23,9 @@ type LSpec struct {
 	// Verneed adds a .gnu.version_r with one entry per file name, each needing
 	// one version; the names share their strings with Needed, as a linker's do.
 	Verneed []string
+	// Versym adds a .gnu.version (one 2-byte entry per dynamic symbol, each
+	// version index 2 except symbol 0) after .dynstr; it needs Symbols.
+	Versym bool
 	// Tail adds a non-allocated tail section of this many bytes after the
 	// writable segment, so that the file no longer ends in it.
 	Tail int
@@ -231,6 +234,10 @@ func BuildLayout(s LSpec) []byte {
 		xhash = newSec(".MIPS.xhash", 0x7ffffffd, 2, 16, 4)
 	}
 	dynstr := newSec(".dynstr", 3, 2, len(str), 1)
+	var vs *sec
+	if s.Versym {
+		vs = newSec(".gnu.version", 0x6fffffff, 2, 2*nsym, 2)
+	}
 	var vr *sec
 	if len(verFile) > 0 {
 		vr = newSec(".gnu.version_r", 0x6ffffffe, 2, len(verFile)*32, 4)
@@ -292,6 +299,9 @@ func BuildLayout(s LSpec) []byte {
 		xhash.link = uint32(dynsym.idx)
 	}
 	dynsym.link, dynsym.info, dynsym.entsize = uint32(dynstr.idx), 1, symEnt
+	if vs != nil {
+		vs.link, vs.entsize = uint32(dynsym.idx), 2
+	}
 	if vr != nil {
 		vr.link, vr.info = uint32(dynstr.idx), uint32(len(verFile))
 	}
@@ -429,6 +439,11 @@ func BuildLayout(s LSpec) []byte {
 			sym[4] = 0x12
 			o.PutUint16(sym[6:], uint16(text.idx))
 			o.PutUint64(sym[8:], uint64(base+text.off))
+		}
+	}
+	if vs != nil {
+		for i := 1; i < nsym; i++ {
+			o.PutUint16(b[vs.off+2*i:], 2)
 		}
 	}
 	for i := 0; i < text.size; i++ {

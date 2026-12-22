@@ -175,10 +175,18 @@ now carrying the reason.
 | `--print-execstack`, `--clear-execstack`, `--set-execstack` | `PF_X` of `PT_GNU_STACK`, in place; prints `execstack: X`, `-` or `?` (no header); `--print-execstack` wins over the other two. **Differs**: with no `PT_GNU_STACK` patchelf always adds a program header (growing or moving the file); elfpatch reuses a spare `PT_NULL` slot (the whole entry is initialised: type, flags, alignment 1, every other field zero), else grows the program header table like patchelf, to the same layout except that the first `PT_LOAD` is extended to cover the grown table (patchelf leaves it short). An executable (`ET_EXEC`) is refused (`ErrNoSpace`, nothing written) whenever the table must grow, alone or combined with another edit (`--add-needed`, `--set-rpath`, `--set-interpreter`: each edit is its own layout rewrite): patchelf 0.19.3 asserts there. patchelf fails on a spare slot holding junk; elfpatch does not |
 | `--no-default-lib` | ORs `DF_1_NODEFLIB` (0x800, "ignore the default library search path") into `DT_FLAGS_1` in place; adds the entry (at the top of `.dynamic`, growing the file) when there is none. **Differs on big-endian images**: patchelf 0.19.3 omits the byte swap of the flag (patchelf.cc:2227, 2229, 2243), so it writes `0x8000000000000` (64-bit) or `0x80000` (32-bit) ORed into the entry; elfpatch writes `0x800`. The differential lane pins both values |
 | `--add-debug-tag` | adds `DT_DEBUG` (growing the file); a no-op when present |
+| `--clear-symbol-version SYM` | repeatable; writes `VER_NDX_GLOBAL` (1) into `.gnu.version` for every `.dynsym` entry named SYM, in place (file size unchanged); entries already at 1 are left alone. **Differs** from patchelf 0.18.0 (black-box oracle, Debian `0.18.0-1.4`): an unknown SYM, an empty SYM, and a file without `.gnu.version` are all refused with nothing written (patchelf silently succeeds on an unknown name, and an empty name matches symbol 0 and rewrites its entry; it refuses a file without the section too). The edit is atomic: one unknown name among several refuses all |
 
-Not done: `--clear-symbol-version`, `--rename-dynamic-symbols`, `--build-resolution-cache`,
-a file with a `.note.nixos.ldcache` note, and `.gnu.version_r` names that live outside
-`.dynstr`. Each is refused with nothing written.
+A file carrying a `.note.nixos.ldcache` note is edited in place with the note kept.
+When an edit **grows** the file the note is dropped (section removed, later section
+indices, `sh_link`, `sh_info` and `e_shstrndx` renumbered), because its contents describe
+the old layout; this follows what issue #16 reports of patchelf 0.19.3. **Not confirmed
+against the oracle**: patchelf 0.18.0, the version available for the differential
+tests, keeps the note on growth, so the tests pin elfpatch's behaviour only
+(`TestResolutionCacheDroppedOnGrowth`).
+
+Not done: `--rename-dynamic-symbols`, `--build-resolution-cache`, and `.gnu.version_r`
+names that live outside `.dynstr`. Each is refused with nothing written.
 
 A file carrying both `DT_RPATH` and `DT_RUNPATH` is edited as patchelf does
 (`modifyRPath`, patchelf.cc 1809-1970): `--print-rpath` shows the `DT_RUNPATH`;

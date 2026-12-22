@@ -21,7 +21,7 @@ const shtNull = 0
 // and SHT_NOBITS is checked to lie inside the image without overflowing
 // (ErrCorrupt). It is lazy: Parse accepts the same images as before.
 func (f *File) Sections() ([]Section, error) {
-	l, err := loadLayout(f.data, 0)
+	l, err := loadLayoutKeep(f.data, 0, true)
 	if err != nil {
 		return nil, err
 	}

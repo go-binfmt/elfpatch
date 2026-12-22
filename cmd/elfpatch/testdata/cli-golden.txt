@@ -10,37 +10,38 @@ Usage:
   elfpatch [options] FILE... [flags]
 
 Flags:
-      --add-debug-tag                   add a DT_DEBUG entry (grows the file)
-      --add-needed stringArray          add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)
-      --add-rpath string                append DIRS to the search path (adds a DT_RUNPATH when there is none)
-      --allowed-rpath-prefixes string   with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes
-      --clear-execstack                 clear PF_X of PT_GNU_STACK, in place
-      --debug                           accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)
-      --dry-run                         print the changes, verify them, write nothing
-      --force-rpath                     with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH
-  -h, --help                            help
-      --interpreter string              alias of --set-interpreter, as in patchelf
-      --no-clobber-old-sections         accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)
-      --no-default-lib                  set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)
-      --no-sort                         accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)
-      --output string                   write the result here instead of replacing FILE
-      --page-size uint                  page size to use when the file grows (default: by machine, as patchelf)
-      --print-execstack                 print whether PT_GNU_STACK asks for an executable stack (X, - or ?)
-      --print-interpreter               print PT_INTERP
-      --print-needed                    print DT_NEEDED, one per line
-      --print-os-abi                    print EI_OSABI of the ELF header
-      --print-rpath                     print DT_RUNPATH, else DT_RPATH
-      --print-soname                    print DT_SONAME
-      --remove-needed stringArray       remove DT_NEEDED entries named LIB (repeatable)
-      --remove-rpath                    delete DT_RPATH/DT_RUNPATH
-      --replace-needed stringArray      LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
-      --set-execstack                   set PF_X of PT_GNU_STACK, in place
-      --set-interpreter string          set PT_INTERP (in place when it fits, else the file grows)
-      --set-os-abi string               set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place
-      --set-rpath string                set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none
-      --set-soname string               set DT_SONAME of a shared library
-      --shrink-rpath                    drop search-path directories that provide no DT_NEEDED library
-      --version                         print the version
+      --add-debug-tag                      add a DT_DEBUG entry (grows the file)
+      --add-needed stringArray             add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)
+      --add-rpath string                   append DIRS to the search path (adds a DT_RUNPATH when there is none)
+      --allowed-rpath-prefixes string      with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes
+      --clear-execstack                    clear PF_X of PT_GNU_STACK, in place
+      --clear-symbol-version stringArray   bind dynamic symbol SYM to VER_NDX_GLOBAL in .gnu.version, in place (repeatable; an unknown SYM is refused)
+      --debug                              accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)
+      --dry-run                            print the changes, verify them, write nothing
+      --force-rpath                        with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH
+  -h, --help                               help
+      --interpreter string                 alias of --set-interpreter, as in patchelf
+      --no-clobber-old-sections            accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)
+      --no-default-lib                     set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)
+      --no-sort                            accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)
+      --output string                      write the result here instead of replacing FILE
+      --page-size uint                     page size to use when the file grows (default: by machine, as patchelf)
+      --print-execstack                    print whether PT_GNU_STACK asks for an executable stack (X, - or ?)
+      --print-interpreter                  print PT_INTERP
+      --print-needed                       print DT_NEEDED, one per line
+      --print-os-abi                       print EI_OSABI of the ELF header
+      --print-rpath                        print DT_RUNPATH, else DT_RPATH
+      --print-soname                       print DT_SONAME
+      --remove-needed stringArray          remove DT_NEEDED entries named LIB (repeatable)
+      --remove-rpath                       delete DT_RPATH/DT_RUNPATH
+      --replace-needed stringArray         LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
+      --set-execstack                      set PF_X of PT_GNU_STACK, in place
+      --set-interpreter string             set PT_INTERP (in place when it fits, else the file grows)
+      --set-os-abi string                  set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place
+      --set-rpath string                   set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none
+      --set-soname string                  set DT_SONAME of a shared library
+      --shrink-rpath                       drop search-path directories that provide no DT_NEEDED library
+      --version                            print the version
 --- stderr
 === ["-h"]
 exit 0
@@ -54,37 +55,38 @@ Usage:
   elfpatch [options] FILE... [flags]
 
 Flags:
-      --add-debug-tag                   add a DT_DEBUG entry (grows the file)
-      --add-needed stringArray          add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)
-      --add-rpath string                append DIRS to the search path (adds a DT_RUNPATH when there is none)
-      --allowed-rpath-prefixes string   with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes
-      --clear-execstack                 clear PF_X of PT_GNU_STACK, in place
-      --debug                           accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)
-      --dry-run                         print the changes, verify them, write nothing
-      --force-rpath                     with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH
-  -h, --help                            help
-      --interpreter string              alias of --set-interpreter, as in patchelf
-      --no-clobber-old-sections         accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)
-      --no-default-lib                  set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)
-      --no-sort                         accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)
-      --output string                   write the result here instead of replacing FILE
-      --page-size uint                  page size to use when the file grows (default: by machine, as patchelf)
-      --print-execstack                 print whether PT_GNU_STACK asks for an executable stack (X, - or ?)
-      --print-interpreter               print PT_INTERP
-      --print-needed                    print DT_NEEDED, one per line
-      --print-os-abi                    print EI_OSABI of the ELF header
-      --print-rpath                     print DT_RUNPATH, else DT_RPATH
-      --print-soname                    print DT_SONAME
-      --remove-needed stringArray       remove DT_NEEDED entries named LIB (repeatable)
-      --remove-rpath                    delete DT_RPATH/DT_RUNPATH
-      --replace-needed stringArray      LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
-      --set-execstack                   set PF_X of PT_GNU_STACK, in place
-      --set-interpreter string          set PT_INTERP (in place when it fits, else the file grows)
-      --set-os-abi string               set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place
-      --set-rpath string                set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none
-      --set-soname string               set DT_SONAME of a shared library
-      --shrink-rpath                    drop search-path directories that provide no DT_NEEDED library
-      --version                         print the version
+      --add-debug-tag                      add a DT_DEBUG entry (grows the file)
+      --add-needed stringArray             add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)
+      --add-rpath string                   append DIRS to the search path (adds a DT_RUNPATH when there is none)
+      --allowed-rpath-prefixes string      with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes
+      --clear-execstack                    clear PF_X of PT_GNU_STACK, in place
+      --clear-symbol-version stringArray   bind dynamic symbol SYM to VER_NDX_GLOBAL in .gnu.version, in place (repeatable; an unknown SYM is refused)
+      --debug                              accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)
+      --dry-run                            print the changes, verify them, write nothing
+      --force-rpath                        with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH
+  -h, --help                               help
+      --interpreter string                 alias of --set-interpreter, as in patchelf
+      --no-clobber-old-sections            accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)
+      --no-default-lib                     set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)
+      --no-sort                            accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)
+      --output string                      write the result here instead of replacing FILE
+      --page-size uint                     page size to use when the file grows (default: by machine, as patchelf)
+      --print-execstack                    print whether PT_GNU_STACK asks for an executable stack (X, - or ?)
+      --print-interpreter                  print PT_INTERP
+      --print-needed                       print DT_NEEDED, one per line
+      --print-os-abi                       print EI_OSABI of the ELF header
+      --print-rpath                        print DT_RUNPATH, else DT_RPATH
+      --print-soname                       print DT_SONAME
+      --remove-needed stringArray          remove DT_NEEDED entries named LIB (repeatable)
+      --remove-rpath                       delete DT_RPATH/DT_RUNPATH
+      --replace-needed stringArray         LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
+      --set-execstack                      set PF_X of PT_GNU_STACK, in place
+      --set-interpreter string             set PT_INTERP (in place when it fits, else the file grows)
+      --set-os-abi string                  set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place
+      --set-rpath string                   set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none
+      --set-soname string                  set DT_SONAME of a shared library
+      --shrink-rpath                       drop search-path directories that provide no DT_NEEDED library
+      --version                            print the version
 --- stderr
 === ["--help" "--print-rpath"]
 exit 0
@@ -98,37 +100,38 @@ Usage:
   elfpatch [options] FILE... [flags]
 
 Flags:
-      --add-debug-tag                   add a DT_DEBUG entry (grows the file)
-      --add-needed stringArray          add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)
-      --add-rpath string                append DIRS to the search path (adds a DT_RUNPATH when there is none)
-      --allowed-rpath-prefixes string   with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes
-      --clear-execstack                 clear PF_X of PT_GNU_STACK, in place
-      --debug                           accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)
-      --dry-run                         print the changes, verify them, write nothing
-      --force-rpath                     with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH
-  -h, --help                            help
-      --interpreter string              alias of --set-interpreter, as in patchelf
-      --no-clobber-old-sections         accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)
-      --no-default-lib                  set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)
-      --no-sort                         accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)
-      --output string                   write the result here instead of replacing FILE
-      --page-size uint                  page size to use when the file grows (default: by machine, as patchelf)
-      --print-execstack                 print whether PT_GNU_STACK asks for an executable stack (X, - or ?)
-      --print-interpreter               print PT_INTERP
-      --print-needed                    print DT_NEEDED, one per line
-      --print-os-abi                    print EI_OSABI of the ELF header
-      --print-rpath                     print DT_RUNPATH, else DT_RPATH
-      --print-soname                    print DT_SONAME
-      --remove-needed stringArray       remove DT_NEEDED entries named LIB (repeatable)
-      --remove-rpath                    delete DT_RPATH/DT_RUNPATH
-      --replace-needed stringArray      LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
-      --set-execstack                   set PF_X of PT_GNU_STACK, in place
-      --set-interpreter string          set PT_INTERP (in place when it fits, else the file grows)
-      --set-os-abi string               set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place
-      --set-rpath string                set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none
-      --set-soname string               set DT_SONAME of a shared library
-      --shrink-rpath                    drop search-path directories that provide no DT_NEEDED library
-      --version                         print the version
+      --add-debug-tag                      add a DT_DEBUG entry (grows the file)
+      --add-needed stringArray             add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)
+      --add-rpath string                   append DIRS to the search path (adds a DT_RUNPATH when there is none)
+      --allowed-rpath-prefixes string      with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes
+      --clear-execstack                    clear PF_X of PT_GNU_STACK, in place
+      --clear-symbol-version stringArray   bind dynamic symbol SYM to VER_NDX_GLOBAL in .gnu.version, in place (repeatable; an unknown SYM is refused)
+      --debug                              accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)
+      --dry-run                            print the changes, verify them, write nothing
+      --force-rpath                        with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH
+  -h, --help                               help
+      --interpreter string                 alias of --set-interpreter, as in patchelf
+      --no-clobber-old-sections            accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)
+      --no-default-lib                     set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)
+      --no-sort                            accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)
+      --output string                      write the result here instead of replacing FILE
+      --page-size uint                     page size to use when the file grows (default: by machine, as patchelf)
+      --print-execstack                    print whether PT_GNU_STACK asks for an executable stack (X, - or ?)
+      --print-interpreter                  print PT_INTERP
+      --print-needed                       print DT_NEEDED, one per line
+      --print-os-abi                       print EI_OSABI of the ELF header
+      --print-rpath                        print DT_RUNPATH, else DT_RPATH
+      --print-soname                       print DT_SONAME
+      --remove-needed stringArray          remove DT_NEEDED entries named LIB (repeatable)
+      --remove-rpath                       delete DT_RPATH/DT_RUNPATH
+      --replace-needed stringArray         LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
+      --set-execstack                      set PF_X of PT_GNU_STACK, in place
+      --set-interpreter string             set PT_INTERP (in place when it fits, else the file grows)
+      --set-os-abi string                  set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place
+      --set-rpath string                   set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none
+      --set-soname string                  set DT_SONAME of a shared library
+      --shrink-rpath                       drop search-path directories that provide no DT_NEEDED library
+      --version                            print the version
 --- stderr
 === ["--print-rpath" "--help" "../../testdata/runpath-64le.elf"]
 exit 0
@@ -142,37 +145,38 @@ Usage:
   elfpatch [options] FILE... [flags]
 
 Flags:
-      --add-debug-tag                   add a DT_DEBUG entry (grows the file)
-      --add-needed stringArray          add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)
-      --add-rpath string                append DIRS to the search path (adds a DT_RUNPATH when there is none)
-      --allowed-rpath-prefixes string   with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes
-      --clear-execstack                 clear PF_X of PT_GNU_STACK, in place
-      --debug                           accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)
-      --dry-run                         print the changes, verify them, write nothing
-      --force-rpath                     with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH
-  -h, --help                            help
-      --interpreter string              alias of --set-interpreter, as in patchelf
-      --no-clobber-old-sections         accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)
-      --no-default-lib                  set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)
-      --no-sort                         accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)
-      --output string                   write the result here instead of replacing FILE
-      --page-size uint                  page size to use when the file grows (default: by machine, as patchelf)
-      --print-execstack                 print whether PT_GNU_STACK asks for an executable stack (X, - or ?)
-      --print-interpreter               print PT_INTERP
-      --print-needed                    print DT_NEEDED, one per line
-      --print-os-abi                    print EI_OSABI of the ELF header
-      --print-rpath                     print DT_RUNPATH, else DT_RPATH
-      --print-soname                    print DT_SONAME
-      --remove-needed stringArray       remove DT_NEEDED entries named LIB (repeatable)
-      --remove-rpath                    delete DT_RPATH/DT_RUNPATH
-      --replace-needed stringArray      LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
-      --set-execstack                   set PF_X of PT_GNU_STACK, in place
-      --set-interpreter string          set PT_INTERP (in place when it fits, else the file grows)
-      --set-os-abi string               set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place
-      --set-rpath string                set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none
-      --set-soname string               set DT_SONAME of a shared library
-      --shrink-rpath                    drop search-path directories that provide no DT_NEEDED library
-      --version                         print the version
+      --add-debug-tag                      add a DT_DEBUG entry (grows the file)
+      --add-needed stringArray             add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)
+      --add-rpath string                   append DIRS to the search path (adds a DT_RUNPATH when there is none)
+      --allowed-rpath-prefixes string      with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes
+      --clear-execstack                    clear PF_X of PT_GNU_STACK, in place
+      --clear-symbol-version stringArray   bind dynamic symbol SYM to VER_NDX_GLOBAL in .gnu.version, in place (repeatable; an unknown SYM is refused)
+      --debug                              accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)
+      --dry-run                            print the changes, verify them, write nothing
+      --force-rpath                        with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH
+  -h, --help                               help
+      --interpreter string                 alias of --set-interpreter, as in patchelf
+      --no-clobber-old-sections            accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)
+      --no-default-lib                     set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)
+      --no-sort                            accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)
+      --output string                      write the result here instead of replacing FILE
+      --page-size uint                     page size to use when the file grows (default: by machine, as patchelf)
+      --print-execstack                    print whether PT_GNU_STACK asks for an executable stack (X, - or ?)
+      --print-interpreter                  print PT_INTERP
+      --print-needed                       print DT_NEEDED, one per line
+      --print-os-abi                       print EI_OSABI of the ELF header
+      --print-rpath                        print DT_RUNPATH, else DT_RPATH
+      --print-soname                       print DT_SONAME
+      --remove-needed stringArray          remove DT_NEEDED entries named LIB (repeatable)
+      --remove-rpath                       delete DT_RPATH/DT_RUNPATH
+      --replace-needed stringArray         LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
+      --set-execstack                      set PF_X of PT_GNU_STACK, in place
+      --set-interpreter string             set PT_INTERP (in place when it fits, else the file grows)
+      --set-os-abi string                  set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place
+      --set-rpath string                   set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none
+      --set-soname string                  set DT_SONAME of a shared library
+      --shrink-rpath                       drop search-path directories that provide no DT_NEEDED library
+      --version                            print the version
 --- stderr
 === ["-h" "../../testdata/runpath-64le.elf"]
 exit 0
@@ -186,37 +190,38 @@ Usage:
   elfpatch [options] FILE... [flags]
 
 Flags:
-      --add-debug-tag                   add a DT_DEBUG entry (grows the file)
-      --add-needed stringArray          add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)
-      --add-rpath string                append DIRS to the search path (adds a DT_RUNPATH when there is none)
-      --allowed-rpath-prefixes string   with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes
-      --clear-execstack                 clear PF_X of PT_GNU_STACK, in place
-      --debug                           accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)
-      --dry-run                         print the changes, verify them, write nothing
-      --force-rpath                     with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH
-  -h, --help                            help
-      --interpreter string              alias of --set-interpreter, as in patchelf
-      --no-clobber-old-sections         accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)
-      --no-default-lib                  set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)
-      --no-sort                         accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)
-      --output string                   write the result here instead of replacing FILE
-      --page-size uint                  page size to use when the file grows (default: by machine, as patchelf)
-      --print-execstack                 print whether PT_GNU_STACK asks for an executable stack (X, - or ?)
-      --print-interpreter               print PT_INTERP
-      --print-needed                    print DT_NEEDED, one per line
-      --print-os-abi                    print EI_OSABI of the ELF header
-      --print-rpath                     print DT_RUNPATH, else DT_RPATH
-      --print-soname                    print DT_SONAME
-      --remove-needed stringArray       remove DT_NEEDED entries named LIB (repeatable)
-      --remove-rpath                    delete DT_RPATH/DT_RUNPATH
-      --replace-needed stringArray      LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
-      --set-execstack                   set PF_X of PT_GNU_STACK, in place
-      --set-interpreter string          set PT_INTERP (in place when it fits, else the file grows)
-      --set-os-abi string               set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place
-      --set-rpath string                set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none
-      --set-soname string               set DT_SONAME of a shared library
-      --shrink-rpath                    drop search-path directories that provide no DT_NEEDED library
-      --version                         print the version
+      --add-debug-tag                      add a DT_DEBUG entry (grows the file)
+      --add-needed stringArray             add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)
+      --add-rpath string                   append DIRS to the search path (adds a DT_RUNPATH when there is none)
+      --allowed-rpath-prefixes string      with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes
+      --clear-execstack                    clear PF_X of PT_GNU_STACK, in place
+      --clear-symbol-version stringArray   bind dynamic symbol SYM to VER_NDX_GLOBAL in .gnu.version, in place (repeatable; an unknown SYM is refused)
+      --debug                              accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)
+      --dry-run                            print the changes, verify them, write nothing
+      --force-rpath                        with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH
+  -h, --help                               help
+      --interpreter string                 alias of --set-interpreter, as in patchelf
+      --no-clobber-old-sections            accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)
+      --no-default-lib                     set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)
+      --no-sort                            accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)
+      --output string                      write the result here instead of replacing FILE
+      --page-size uint                     page size to use when the file grows (default: by machine, as patchelf)
+      --print-execstack                    print whether PT_GNU_STACK asks for an executable stack (X, - or ?)
+      --print-interpreter                  print PT_INTERP
+      --print-needed                       print DT_NEEDED, one per line
+      --print-os-abi                       print EI_OSABI of the ELF header
+      --print-rpath                        print DT_RUNPATH, else DT_RPATH
+      --print-soname                       print DT_SONAME
+      --remove-needed stringArray          remove DT_NEEDED entries named LIB (repeatable)
+      --remove-rpath                       delete DT_RPATH/DT_RUNPATH
+      --replace-needed stringArray         LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
+      --set-execstack                      set PF_X of PT_GNU_STACK, in place
+      --set-interpreter string             set PT_INTERP (in place when it fits, else the file grows)
+      --set-os-abi string                  set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place
+      --set-rpath string                   set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none
+      --set-soname string                  set DT_SONAME of a shared library
+      --shrink-rpath                       drop search-path directories that provide no DT_NEEDED library
+      --version                            print the version
 --- stderr
 === []
 exit 1
@@ -245,37 +250,38 @@ Usage:
   elfpatch [options] FILE... [flags]
 
 Flags:
-      --add-debug-tag                   add a DT_DEBUG entry (grows the file)
-      --add-needed stringArray          add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)
-      --add-rpath string                append DIRS to the search path (adds a DT_RUNPATH when there is none)
-      --allowed-rpath-prefixes string   with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes
-      --clear-execstack                 clear PF_X of PT_GNU_STACK, in place
-      --debug                           accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)
-      --dry-run                         print the changes, verify them, write nothing
-      --force-rpath                     with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH
-  -h, --help                            help
-      --interpreter string              alias of --set-interpreter, as in patchelf
-      --no-clobber-old-sections         accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)
-      --no-default-lib                  set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)
-      --no-sort                         accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)
-      --output string                   write the result here instead of replacing FILE
-      --page-size uint                  page size to use when the file grows (default: by machine, as patchelf)
-      --print-execstack                 print whether PT_GNU_STACK asks for an executable stack (X, - or ?)
-      --print-interpreter               print PT_INTERP
-      --print-needed                    print DT_NEEDED, one per line
-      --print-os-abi                    print EI_OSABI of the ELF header
-      --print-rpath                     print DT_RUNPATH, else DT_RPATH
-      --print-soname                    print DT_SONAME
-      --remove-needed stringArray       remove DT_NEEDED entries named LIB (repeatable)
-      --remove-rpath                    delete DT_RPATH/DT_RUNPATH
-      --replace-needed stringArray      LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
-      --set-execstack                   set PF_X of PT_GNU_STACK, in place
-      --set-interpreter string          set PT_INTERP (in place when it fits, else the file grows)
-      --set-os-abi string               set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place
-      --set-rpath string                set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none
-      --set-soname string               set DT_SONAME of a shared library
-      --shrink-rpath                    drop search-path directories that provide no DT_NEEDED library
-      --version                         print the version
+      --add-debug-tag                      add a DT_DEBUG entry (grows the file)
+      --add-needed stringArray             add a DT_NEEDED entry for LIB at the top of .dynamic (repeatable)
+      --add-rpath string                   append DIRS to the search path (adds a DT_RUNPATH when there is none)
+      --allowed-rpath-prefixes string      with --shrink-rpath, drop absolute directories that start with none of these colon-separated prefixes
+      --clear-execstack                    clear PF_X of PT_GNU_STACK, in place
+      --clear-symbol-version stringArray   bind dynamic symbol SYM to VER_NDX_GLOBAL in .gnu.version, in place (repeatable; an unknown SYM is refused)
+      --debug                              accepted for patchelf compatibility; no effect (elfpatch prints no debug messages; PATCHELF_DEBUG is ignored likewise)
+      --dry-run                            print the changes, verify them, write nothing
+      --force-rpath                        with --set-rpath, --add-rpath or --shrink-rpath, use DT_RPATH instead of DT_RUNPATH
+  -h, --help                               help
+      --interpreter string                 alias of --set-interpreter, as in patchelf
+      --no-clobber-old-sections            accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's old-section handling is not implemented)
+      --no-default-lib                     set DF_1_NODEFLIB in DT_FLAGS_1 (adds the entry, and grows the file, when there is none)
+      --no-sort                            accepted for patchelf compatibility; no effect on an edit in place, refused for an edit that grows the file (patchelf's unsorted layout is not implemented)
+      --output string                      write the result here instead of replacing FILE
+      --page-size uint                     page size to use when the file grows (default: by machine, as patchelf)
+      --print-execstack                    print whether PT_GNU_STACK asks for an executable stack (X, - or ?)
+      --print-interpreter                  print PT_INTERP
+      --print-needed                       print DT_NEEDED, one per line
+      --print-os-abi                       print EI_OSABI of the ELF header
+      --print-rpath                        print DT_RUNPATH, else DT_RPATH
+      --print-soname                       print DT_SONAME
+      --remove-needed stringArray          remove DT_NEEDED entries named LIB (repeatable)
+      --remove-rpath                       delete DT_RPATH/DT_RUNPATH
+      --replace-needed stringArray         LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
+      --set-execstack                      set PF_X of PT_GNU_STACK, in place
+      --set-interpreter string             set PT_INTERP (in place when it fits, else the file grows)
+      --set-os-abi string                  set EI_OSABI to ABI (System V, Linux, GNU, FreeBSD, ...), in place
+      --set-rpath string                   set DT_RUNPATH (DT_RPATH with --force-rpath); adds the entry when there is none
+      --set-soname string                  set DT_SONAME of a shared library
+      --shrink-rpath                       drop search-path directories that provide no DT_NEEDED library
+      --version                            print the version
 --- stderr
 === ["--print-rpath" "../../testdata/runpath-64le.elf"]
 exit 0
@@ -581,7 +587,7 @@ exit 0
 exit 1
 --- stdout
 --- stderr
-elfpatch: --clear-symbol-version is not supported by elfpatch (see README)
+elfpatch: ../../testdata/runpath-64le.elf: elfpatch: unsupported ELF feature: no section headers: growing needs them (a stripped or self-decompressing binary cannot be grown)
 === ["--rename-dynamic-symbols" "x" "../../testdata/runpath-64le.elf"]
 exit 1
 --- stdout

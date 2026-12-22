@@ -13,6 +13,18 @@
   file that has a PT_PHDR), and an ET_EXEC with neither header is still
   refused, because none can grow here.
 
+## Unreleased (issue #16, part 1)
+
+- `--clear-symbol-version SYM` / `File.ClearSymbolVersion`: binds the named
+  dynamic symbols to `VER_NDX_GLOBAL` in `.gnu.version`, in place, atomically.
+  Unlike patchelf 0.18.0, an unknown or empty name and a file without
+  `.gnu.version` are refused (`ErrNoSymbol`, `ErrUnsupported`, `ErrNoVersym`).
+  The post-write verifier accepts exactly the cleared entries as changes.
+- A file with a `.note.nixos.ldcache` section is no longer refused when an edit
+  grows it: the section is dropped and the section table renumbered. An edit
+  in place keeps it. patchelf 0.18.0 keeps the note on growth, so this follows
+  issue #16's report of 0.19.3 and is not pinned against the oracle.
+
 ## Unreleased (planned v0.11.0)
 
 - Bounds the work a hostile ELF file can cause, in the post-write verification

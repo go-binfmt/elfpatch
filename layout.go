@@ -131,6 +131,7 @@ type layout struct {
 	bud      *refBudget        // the work verification may spend on this image, see budget
 	metered  bool              // every secName is charged its length: set while verifying
 	force    bool              // rewrite the tables although no section is replaced (patchelf rewriteSections(true))
+	keep     bool              // keep a .note.nixos.ldcache section header instead of dropping it (see dropSection)
 }
 
 // budget is the one budget of this image: every reference, section name,
@@ -377,11 +378,17 @@ func (l *layout) putShdr(b []byte, s shdr) {
 // constructor does, with its refusals: executables and shared objects only,
 // and section headers are required.
 func loadLayout(data []byte, forcedPage uint64) (*layout, error) {
+	return loadLayoutKeep(data, forcedPage, false)
+}
+
+// loadLayoutKeep is loadLayout with the choice of keeping a
+// .note.nixos.ldcache header (Sections reports the file as it is).
+func loadLayoutKeep(data []byte, forcedPage uint64, keep bool) (*layout, error) {
 	f, err := Parse(data)
 	if err != nil {
 		return nil, err
 	}
-	l := &layout{class: f.Class, order: f.Order, machine: f.Machine, etype: f.Type, data: data, repl: map[string][]byte{}, forced: forcedPage}
+	l := &layout{class: f.Class, order: f.Order, machine: f.Machine, etype: f.Type, data: data, repl: map[string][]byte{}, forced: forcedPage, keep: keep}
 	err = l.run(func() { l.load() })
 	if err != nil {
 		return nil, err
@@ -456,9 +463,49 @@ func (l *layout) load() {
 		l.basis = append(l.basis, i)
 	}
 	l.secName(0) // every name is read, and charged, here and inside run
-	if l.find(ldCacheSection) >= 0 {
-		l.fail("the file carries a %s note (patchelf --build-resolution-cache); growing it is not supported", ldCacheSection)
+	// A resolution cache (patchelf --build-resolution-cache) describes the
+	// library search the file had when it was written; an edit that grows the
+	// file may change it, so the note is dropped (issue #16), not carried stale.
+	if !l.keep {
+		if i := l.find(ldCacheSection); i >= 0 {
+			l.dropSection(i)
+		}
 	}
+}
+
+// dropSection removes section header i from the table and renumbers what
+// points into it: sh_link, the sh_info of relocation sections, e_shstrndx and
+// e_shnum. l.basis keeps its original length and ids, so symbol tables, which
+// still hold the original section indexes, are remapped as usual. The bytes of
+// the section stay in the file, unreferenced. A section that links to the
+// dropped one, or the section-name table itself, makes the file refused.
+func (l *layout) dropSection(i int) {
+	if i == l.shstrndx() {
+		l.fail("the %s section is the section name table: it cannot be dropped", l.secName(i))
+	}
+	l.sh = slices.Delete(l.sh, i, i+1)
+	for k := 1; k < len(l.sh); k++ {
+		s := &l.sh[k]
+		if int(s.link) == i {
+			l.fail("section %d links to the dropped %s section", k, ldCacheSection)
+		}
+		if int(s.link) > i {
+			s.link--
+		}
+		if s.typ == shtRel || s.typ == shtRela {
+			if int(s.info) == i {
+				l.fail("relocation section %d applies to the dropped %s section", k, ldCacheSection)
+			}
+			if int(s.info) > i {
+				s.info--
+			}
+		}
+	}
+	if k := l.shstrndx(); k > i {
+		l.setShstrndx(k - 1)
+	}
+	l.own()
+	l.order.PutUint16(l.data[l.atShnum():], uint16(len(l.sh)))
 }
 
 func (l *layout) secName(i int) string {
