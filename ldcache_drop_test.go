@@ -127,3 +127,68 @@ func TestNonAllocatedResolutionCacheDropped(t *testing.T) {
 		t.Fatal("the note was kept")
 	}
 }
+
+// coveredByNote is true for a section that starts inside a PT_NOTE segment
+// and for one that a PT_NOTE segment starts inside, and for nothing else.
+func TestCoveredByNoteBoundaries(t *testing.T) {
+	l := &layout{ph: []phdr{{typ: 1, off: 0, filesz: 1 << 20}, {typ: ptNote, off: 100, filesz: 20}}}
+	for _, c := range []struct {
+		name      string
+		off, size uint64
+		want      bool
+	}{
+		{"before, ends at the segment start", 90, 10, false},
+		{"before, one byte into the segment", 90, 11, true},
+		{"empty, at the segment start", 100, 0, true},
+		{"empty, just before the segment", 99, 0, false},
+		{"first byte", 100, 4, true},
+		{"last byte", 119, 1, true},
+		{"just past the end", 120, 4, false},
+		{"far after", 500, 4, false},
+		{"spans the segment", 50, 200, true},
+	} {
+		if got := l.coveredByNote(shdr{off: c.off, size: c.size}); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	if l.coveredByNote(shdr{off: ^uint64(0) - 2, size: 8}) {
+		t.Error("a section at the end of the address space is covered")
+	}
+	if l.coveredByNote(shdr{off: 0, size: 0}) {
+		t.Error("an empty section at 0 is covered")
+	}
+	if (&layout{ph: []phdr{{typ: 1, off: 0, filesz: 1 << 20}}}).coveredByNote(shdr{off: 100, size: 4}) {
+		t.Error("covered without a PT_NOTE")
+	}
+}
+
+// Two headers over the same group table renumber it once, not twice.
+func TestRemapGroupOncePerTable(t *testing.T) {
+	b := elfgen.BuildLayout(elfgen.LSpec{Interp: "/lib/ld.so.1", Rpath: "/a", Tail: 16, Group: true})
+	l, err := loadLayoutKeep(b, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.basis = make([]int, len(l.sh))
+	cur := map[int]int{}
+	for i := range l.basis {
+		l.basis[i] = i
+		cur[i] = i + 1
+	}
+	var g shdr
+	for _, s := range l.sh[1:] {
+		if s.typ == shtGroup {
+			g = s
+		}
+	}
+	want := groupMembers(t, b)
+	seen := map[[2]uint64]bool{}
+	l.remapGroup(g, cur, seen)
+	l.remapGroup(g, cur, seen)
+	got := groupMembers(t, l.data)
+	for i := range want {
+		if got[i] != want[i]+1 {
+			t.Fatalf("members %v from %v: renumbered more or less than once", got, want)
+		}
+	}
+}
