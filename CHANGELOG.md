@@ -13,6 +13,21 @@
   file that has a PT_PHDR), and an ET_EXEC with neither header is still
   refused, because none can grow here.
 
+## Unreleased (issue #16, part 2)
+
+- `--rename-dynamic-symbols MAPFILE` / `File.RenameDynamicSymbols` /
+  `ParseRenameMap`: renames dynamic symbols (`OLD NEW` per line), appends the
+  new names to `.dynstr` (the file may grow), rebuilds `.hash` and `.gnu.hash`
+  and reorders `.dynsym` by the new `.gnu.hash` buckets, carrying `.gnu.version`
+  and the relocation symbol indices along. Atomic. The map file is untrusted:
+  at most 1 MiB, 65536 entries, names of at most 4096 bytes without NUL, `@`
+  or empty; a duplicate OLD, an unknown OLD (`ErrNoSymbol`), a second rename,
+  a rename together with `--clear-symbol-version`, and MIPS are refused.
+  Against patchelf 0.18.0 the renamed symbol sets are equal and the renamed
+  programs run; the bytes differ (layout), and patchelf ignores an unknown OLD.
+  Fuzz targets: `FuzzParseRenameMap`, `FuzzRenameHash`, `FuzzRenameImage`.
+- `--build-resolution-cache` stays unsupported.
+
 ## Unreleased (issue #16, part 1)
 
 - `--clear-symbol-version SYM` / `File.ClearSymbolVersion`: binds the named

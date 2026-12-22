@@ -128,11 +128,12 @@ type layout struct {
 	repl    map[string][]byte
 	forced  uint64 // --page-size
 
-	nameMemo map[uint32]string // secName by name offset: the string table is never edited
-	bud      *refBudget        // the work verification may spend on this image, see budget
-	metered  bool              // every secName is charged its length: set while verifying
-	force    bool              // rewrite the tables although no section is replaced (patchelf rewriteSections(true))
-	keep     bool              // keep a .note.nixos.ldcache section header instead of dropping it (see dropSection)
+	nameMemo  map[uint32]string // secName by name offset: the string table is never edited
+	bud       *refBudget        // the work verification may spend on this image, see budget
+	metered   bool              // every secName is charged its length: set while verifying
+	force     bool              // rewrite the tables although no section is replaced (patchelf rewriteSections(true))
+	keep      bool              // keep a .note.nixos.ldcache section header instead of dropping it (see dropSection)
+	noSymRefs bool              // collectStrings skips the .dynsym names: checkRename judged them
 }
 
 // budget is the one budget of this image: every reference, section name,

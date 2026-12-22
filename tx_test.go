@@ -40,6 +40,12 @@ func txEdits() map[string]func(f *File) ([]Change, error) {
 		"SetOSABI":           func(f *File) ([]Change, error) { return f.SetOSABI("freebsd") },
 		"ClearSymbolVersion": func(f *File) ([]Change, error) { return f.ClearSymbolVersion("foo") },
 		"SetInterpreterNil":  func(f *File) ([]Change, error) { return f.SetInterpreter("") },
+		"RenameDynamicSymbols": func(f *File) ([]Change, error) {
+			return f.RenameDynamicSymbols(map[string]string{"foo": long})
+		},
+		"RenameDynamicSymbolsNone": func(f *File) ([]Change, error) {
+			return f.RenameDynamicSymbols(map[string]string{"nonesuch": "x"})
+		},
 	}
 }
 
@@ -57,6 +63,10 @@ func txImages() map[string][]byte {
 			vspec := spec
 			vspec.Symbols, vspec.Versym = []string{"foo", "bar"}, true
 			imgs[fmt.Sprintf("versym%d-exec%v", c, e)] = elfgen.BuildLayout(vspec)
+			// Hashed symbols, relocations naming them, for RenameDynamicSymbols.
+			gspec := vspec
+			gspec.GNUHash, gspec.Rela, gspec.VersymSpread = 2, true, true
+			imgs[fmt.Sprintf("gnuhash%d-exec%v", c, e)] = elfgen.BuildLayout(gspec)
 			// The section header table lies: e_shstrndx is out of range.
 			d := elfgen.BuildLayout(spec)
 			at := 62

@@ -35,7 +35,7 @@ func TestBudgetRefusalLeavesTheWholeFile(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", in, err)
 				}
-				_, err = ed(f)
+				err = judged(t, in+"/"+en, func() (err error) { _, err = ed(f); return })
 				if err == nil || !errors.Is(err, ErrCorrupt) {
 					continue
 				}

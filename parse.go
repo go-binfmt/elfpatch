@@ -188,6 +188,11 @@ type File struct {
 	// transaction restores *f, and a map would be shared with the saved copy.
 	versymCleared []uint32
 
+	// symRenamed is the map RenameDynamicSymbols applied (nil before), for the
+	// verifier of the grown file. Never mutated after being set: the
+	// transaction restores *f.
+	symRenamed map[string]string
+
 	// Growth bookkeeping (phase 2). grown is set once an edit rewrote the
 	// layout: data is then a new image, and the verifier judges it by
 	// structure instead of by declared byte ranges.

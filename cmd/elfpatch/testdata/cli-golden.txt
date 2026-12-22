@@ -34,6 +34,7 @@ Flags:
       --print-soname                       print DT_SONAME
       --remove-needed stringArray          remove DT_NEEDED entries named LIB (repeatable)
       --remove-rpath                       delete DT_RPATH/DT_RUNPATH
+      --rename-dynamic-symbols MAPFILE     rename dynamic symbols as the lines "OLD NEW" of MAPFILE say (appends the names to .dynstr, rebuilds .hash and .gnu.hash, reorders .dynsym; may grow the file; an unknown OLD is refused)
       --replace-needed stringArray         LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
       --set-execstack                      set PF_X of PT_GNU_STACK, in place
       --set-interpreter string             set PT_INTERP (in place when it fits, else the file grows)
@@ -79,6 +80,7 @@ Flags:
       --print-soname                       print DT_SONAME
       --remove-needed stringArray          remove DT_NEEDED entries named LIB (repeatable)
       --remove-rpath                       delete DT_RPATH/DT_RUNPATH
+      --rename-dynamic-symbols MAPFILE     rename dynamic symbols as the lines "OLD NEW" of MAPFILE say (appends the names to .dynstr, rebuilds .hash and .gnu.hash, reorders .dynsym; may grow the file; an unknown OLD is refused)
       --replace-needed stringArray         LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
       --set-execstack                      set PF_X of PT_GNU_STACK, in place
       --set-interpreter string             set PT_INTERP (in place when it fits, else the file grows)
@@ -124,6 +126,7 @@ Flags:
       --print-soname                       print DT_SONAME
       --remove-needed stringArray          remove DT_NEEDED entries named LIB (repeatable)
       --remove-rpath                       delete DT_RPATH/DT_RUNPATH
+      --rename-dynamic-symbols MAPFILE     rename dynamic symbols as the lines "OLD NEW" of MAPFILE say (appends the names to .dynstr, rebuilds .hash and .gnu.hash, reorders .dynsym; may grow the file; an unknown OLD is refused)
       --replace-needed stringArray         LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
       --set-execstack                      set PF_X of PT_GNU_STACK, in place
       --set-interpreter string             set PT_INTERP (in place when it fits, else the file grows)
@@ -169,6 +172,7 @@ Flags:
       --print-soname                       print DT_SONAME
       --remove-needed stringArray          remove DT_NEEDED entries named LIB (repeatable)
       --remove-rpath                       delete DT_RPATH/DT_RUNPATH
+      --rename-dynamic-symbols MAPFILE     rename dynamic symbols as the lines "OLD NEW" of MAPFILE say (appends the names to .dynstr, rebuilds .hash and .gnu.hash, reorders .dynsym; may grow the file; an unknown OLD is refused)
       --replace-needed stringArray         LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
       --set-execstack                      set PF_X of PT_GNU_STACK, in place
       --set-interpreter string             set PT_INTERP (in place when it fits, else the file grows)
@@ -214,6 +218,7 @@ Flags:
       --print-soname                       print DT_SONAME
       --remove-needed stringArray          remove DT_NEEDED entries named LIB (repeatable)
       --remove-rpath                       delete DT_RPATH/DT_RUNPATH
+      --rename-dynamic-symbols MAPFILE     rename dynamic symbols as the lines "OLD NEW" of MAPFILE say (appends the names to .dynstr, rebuilds .hash and .gnu.hash, reorders .dynsym; may grow the file; an unknown OLD is refused)
       --replace-needed stringArray         LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
       --set-execstack                      set PF_X of PT_GNU_STACK, in place
       --set-interpreter string             set PT_INTERP (in place when it fits, else the file grows)
@@ -274,6 +279,7 @@ Flags:
       --print-soname                       print DT_SONAME
       --remove-needed stringArray          remove DT_NEEDED entries named LIB (repeatable)
       --remove-rpath                       delete DT_RPATH/DT_RUNPATH
+      --rename-dynamic-symbols MAPFILE     rename dynamic symbols as the lines "OLD NEW" of MAPFILE say (appends the names to .dynstr, rebuilds .hash and .gnu.hash, reorders .dynsym; may grow the file; an unknown OLD is refused)
       --replace-needed stringArray         LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)
       --set-execstack                      set PF_X of PT_GNU_STACK, in place
       --set-interpreter string             set PT_INTERP (in place when it fits, else the file grows)
@@ -592,7 +598,7 @@ elfpatch: ../../testdata/runpath-64le.elf: elfpatch: unsupported ELF feature: no
 exit 1
 --- stdout
 --- stderr
-elfpatch: --rename-dynamic-symbols is not supported by elfpatch (see README)
+elfpatch: --rename-dynamic-symbols: stat x: no such file or directory
 === ["--build-resolution-cache" "../../testdata/runpath-64le.elf"]
 exit 1
 --- stdout

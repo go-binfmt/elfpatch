@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -32,6 +33,14 @@ func do(t *testing.T, args ...string) (stdout, stderr string, err error) {
 	cmd.SetOut(&o)
 	cmd.SetErr(&e)
 	cmd.SetArgs(args)
+	defer func() {
+		// A crash is a failed assertion, not a dead test binary: a guard
+		// whose removal only crashes would otherwise be held by luck.
+		if r := recover(); r != nil {
+			t.Errorf("%v: the command crashed instead of refusing: %v", args, r)
+			err = fmt.Errorf("crashed: %v", r)
+		}
+	}()
 	err = cmd.Execute()
 	return o.String(), e.String(), err
 }
@@ -151,7 +160,8 @@ func TestRefusals(t *testing.T) {
 		{[]string{"--replace-needed", "a"}, "two arguments"},
 		{[]string{"--bogus", p}, "unknown flag"},
 		{[]string{"--set-rpath", "/x"}, "no FILE"},
-		{[]string{"--rename-dynamic-symbols", "map", p}, "not supported"},
+		{[]string{"--build-resolution-cache", "x", p}, "not supported"},
+		{[]string{"--rename-dynamic-symbols", filepath.Join(t.TempDir(), "missing"), p}, "no such file"},
 		{[]string{"--clear-symbol-version", "sym", p}, "no section headers"},
 		{[]string{"--set-os-abi", "Plan9", p}, "unrecognized OS ABI"},
 		{[]string{"--set-rpath", "/a", "--add-rpath", "/b", p}, "not allowed with --add-rpath"},
@@ -183,6 +193,62 @@ func TestRefusals(t *testing.T) {
 	os.WriteFile(txt, []byte("not elf at all, sorry"), 0o644)
 	if _, _, err := do(t, "--print-rpath", txt); err == nil {
 		t.Fatal("text accepted")
+	}
+}
+
+func TestRenameDynamicSymbols(t *testing.T) {
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "libx.so")
+	img := elfgen.BuildLayout(elfgen.LSpec{Class: 64, Soname: "libx.so.1", Symbols: []string{"alpha", "beta", "gamma"}, GNUHash: 2})
+	if err := os.WriteFile(lib, img, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	good := write("good.map", "alpha a_much_longer_replacement_name\n")
+	out := filepath.Join(dir, "out.so")
+	stdout, _, err := do(t, "--dry-run", "--rename-dynamic-symbols", good, lib)
+	if err != nil || !strings.Contains(stdout, "alpha") {
+		t.Fatalf("dry-run: %q, %v", stdout, err)
+	}
+	if after, _ := os.ReadFile(lib); !bytes.Equal(after, img) {
+		t.Fatal("--dry-run wrote")
+	}
+	if _, _, err := do(t, "--rename-dynamic-symbols", good, "--output", out, lib); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.ReadFile(lib); !bytes.Equal(after, img) {
+		t.Fatal("--output changed the input")
+	}
+	res, _ := os.ReadFile(out)
+	if !bytes.Contains(res, []byte("a_much_longer_replacement_name\x00")) {
+		t.Fatal("the new name is not in the output")
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"unknown symbol", []string{"--rename-dynamic-symbols", write("u.map", "nope x\n"), lib}, "no such dynamic symbol"},
+		{"duplicate", []string{"--rename-dynamic-symbols", write("d.map", "alpha x\nalpha y\n"), lib}, "a second time"},
+		{"version tag", []string{"--rename-dynamic-symbols", write("v.map", "alpha@V x\n"), lib}, "@"},
+		{"one field", []string{"--rename-dynamic-symbols", write("o.map", "alpha\n"), lib}, "map"},
+		{"directory", []string{"--rename-dynamic-symbols", dir, lib}, "not a regular file"},
+		{"empty name of file", []string{"--rename-dynamic-symbols", "", lib}, "needs a MAPFILE"},
+		{"with clear", []string{"--rename-dynamic-symbols", good, "--clear-symbol-version", "beta", lib}, "cannot be used in one run"},
+	} {
+		_, _, err := do(t, tc.args...)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+		if after, _ := os.ReadFile(lib); !bytes.Equal(after, img) {
+			t.Fatalf("%s: a refusal wrote", tc.name)
+		}
 	}
 }
 
@@ -225,7 +291,7 @@ func TestVersionAndHelp(t *testing.T) {
 		t.Fatal(out, err)
 	}
 	out, _, err = do(t, "--help")
-	if err != nil || !strings.Contains(out, "--set-rpath") || !strings.Contains(out, "--add-needed") || !strings.Contains(out, "--set-os-abi") || !strings.Contains(out, "--clear-symbol-version") || strings.Contains(out, "--rename-dynamic-symbols") {
+	if err != nil || !strings.Contains(out, "--set-rpath") || !strings.Contains(out, "--add-needed") || !strings.Contains(out, "--set-os-abi") || !strings.Contains(out, "--clear-symbol-version") || !strings.Contains(out, "--rename-dynamic-symbols") || strings.Contains(out, "--build-resolution-cache") {
 		t.Fatal(out, err)
 	}
 }
