@@ -61,7 +61,17 @@ func TestClearSymbolVersionRefusesAnUnreadableLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cs, err := f.ClearSymbolVersion("foo")
+	var cs []Change
+	func() {
+		// Without the refusal the edit would go on with no layout; say so as an
+		// assertion, not as a crash.
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("panicked on an image without section headers: %v", r)
+			}
+		}()
+		cs, err = f.ClearSymbolVersion("foo")
+	}()
 	if err == nil || len(cs) != 0 {
 		t.Fatalf("got %v, %v: an image without section headers must be refused", cs, err)
 	}
