@@ -32,9 +32,11 @@
   packed relocations (`SHT_ANDROID_REL[A]`, `DT_ANDROID_*`), `SHT_CREL`/
   `DT_CREL`, `SHT_SUNW_syminfo`/`DT_SYMINFO`, any OS-range dynamic tag that is
   not on a short list of those toolchains write, and a `.gnu.hash` whose second
-  shift is 32 or more (C masks the count, Go's `>>` gives 0). The constants for
-  the Android, SYMINFO and CREL types and tags are from the public headers as
-  remembered, not read from a source opened for this change.
+  shift is 32 or more (C masks the count, Go's `>>` gives 0). The OS range is
+  0x60000000..0x6fffffff (LLVM's DT_LOOS), so no unlisted tag passes in it.
+  `SHT_CREL` is 0x40000014 and `DT_CREL` 0x40000026 (LLVM `ELF.h` and
+  `DynamicTags.def`, Apache-2.0); the Android tags, `SHT_SUNW_syminfo` and
+  `DT_SYMINFO` were checked against those and FreeBSD `elf_common.h`.
 - `--build-resolution-cache` stays unsupported.
 
 ## Unreleased (issue #16, part 1)

@@ -566,10 +566,11 @@ func TestRenameRefusesWhatMayHoldSymbolIndices(t *testing.T) {
 			setSectionType(t, img, ".interp", 0x6fff0001)
 		}},
 		{"SHT_SUNW_syminfo", func(t *testing.T, img []byte) { setSectionType(t, img, ".shstrtab", 0x6ffffffc) }},
-		{"SHT_CREL", func(t *testing.T, img []byte) { setSectionType(t, img, ".shstrtab", 0x40000020) }},
+		{"SHT_CREL", func(t *testing.T, img []byte) { setSectionType(t, img, ".shstrtab", 0x40000014) }},
 		{"DT_SYMINFO", func(t *testing.T, img []byte) { setDynTag(t, img, soname, 0x6ffffeff) }},
 		{"DT_ANDROID_RELA", func(t *testing.T, img []byte) { setDynTag(t, img, soname, 0x60000011) }},
-		{"DT_CREL", func(t *testing.T, img []byte) { setDynTag(t, img, soname, 38) }},
+		{"DT_CREL", func(t *testing.T, img []byte) { setDynTag(t, img, soname, 0x40000026) }},
+		{"a tag at the bottom of the OS range", func(t *testing.T, img []byte) { setDynTag(t, img, soname, 0x60000003) }},
 		{"an unknown OS tag", func(t *testing.T, img []byte) { setDynTag(t, img, soname, 0x6ffff000) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -598,7 +599,7 @@ func TestDynTagKeepsSymbolIndices(t *testing.T) {
 			t.Errorf("tag %#x refused", tag)
 		}
 	}
-	for _, tag := range []int64{38, 0x6000000d, 0x6000000f, 0x60000012, 0x6ffffeff, 0x6ffffdfe, 0x6ffffefa} {
+	for _, tag := range []int64{0x40000026, 0x60000000, 0x60000005, 0x6000000c, 0x6000000d, 0x6000000f, 0x60000012, 0x6ffffeff, 0x6ffffdfe, 0x6ffffefa} {
 		if dynTagKeepsSymbolIndices(tag) {
 			t.Errorf("tag %#x accepted", tag)
 		}

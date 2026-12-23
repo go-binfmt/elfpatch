@@ -52,8 +52,8 @@ const (
 	shtAndroidRel  = 0x60000001
 	shtAndroidRela = 0x60000002
 	shtSUNWSyminfo = 0x6ffffffc
-	shtCrel        = 0x40000020
-	dtCrel         = 38
+	shtCrel        = 0x40000014 // LLVM ELF.h SHT_CREL
+	dtCrel         = 0x40000026 // LLVM DynamicTags.def DT_CREL
 	emMipsRS3LE    = 10
 
 	dtPltrelsz = 2
@@ -473,11 +473,14 @@ func (f *File) checkMovable(l *layout, ds shdr, di int, symndx uint32) (relocs [
 // OS range only the tags every current toolchain writes are accepted: Android
 // packed relocations, DT_SYMINFO, DT_GNU_CONFLICT (relocations with symbol
 // indices) and an unknown tag are refused. The generic DT_CREL is refused.
+// The OS range is taken from 0x60000000 (LLVM's DT_LOOS; the gABI and FreeBSD
+// start it at 0x6000000d, and the Solaris tags 0x6000000d.. are refused as
+// unknown), so no tag in 0x60000000..0x6fffffff passes unless listed.
 func dynTagKeepsSymbolIndices(tag int64) bool {
 	switch {
 	case tag == dtCrel:
 		return false
-	case tag >= 0x6000000d && tag <= 0x6fffffff:
+	case tag >= 0x60000000 && tag <= 0x6fffffff:
 		switch tag {
 		case 0x6ffffef5, // DT_GNU_HASH
 			0x6ffffef6, 0x6ffffef7, // DT_TLSDESC_PLT, DT_TLSDESC_GOT
