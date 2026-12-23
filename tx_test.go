@@ -17,28 +17,29 @@ import (
 func txEdits() map[string]func(f *File) ([]Change, error) {
 	long := "/this/is/a/very/long/value/that/does/not/fit/anywhere/in/the/old/slot"
 	return map[string]func(f *File) ([]Change, error){
-		"AddNeeded":         func(f *File) ([]Change, error) { return f.AddNeeded("libz.so.1") },
-		"AddNeededTwo":      func(f *File) ([]Change, error) { return f.AddNeeded("libz.so.1", long) },
-		"SetSoname":         func(f *File) ([]Change, error) { return f.SetSoname(long) },
-		"SetRpath":          func(f *File) ([]Change, error) { return f.SetRpath(long, false) },
-		"SetRpathForce":     func(f *File) ([]Change, error) { return f.SetRpath(long, true) },
-		"AddRpath":          func(f *File) ([]Change, error) { return f.AddRpath(long, false) },
-		"AddRpathForce":     func(f *File) ([]Change, error) { return f.AddRpath(long, true) },
-		"RemoveRpath":       func(f *File) ([]Change, error) { return f.RemoveRpath() },
-		"SetInterpreter":    func(f *File) ([]Change, error) { return f.SetInterpreter(long) },
-		"NoDefaultLib":      func(f *File) ([]Change, error) { return f.NoDefaultLib() },
-		"AddDebugTag":       func(f *File) ([]Change, error) { return f.AddDebugTag() },
-		"ReplaceNeeded":     func(f *File) ([]Change, error) { return f.ReplaceNeeded("liba.so.1", long) },
-		"ReplaceNeededSh":   func(f *File) ([]Change, error) { return f.ReplaceNeeded("liba.so.1", "libq.so") },
-		"RemoveNeeded":      func(f *File) ([]Change, error) { return f.RemoveNeeded("liba.so.1") },
-		"RemoveNeededNone":  func(f *File) ([]Change, error) { return f.RemoveNeeded("libnone.so") },
-		"ShrinkRpath":       func(f *File) ([]Change, error) { return f.ShrinkRpath([]string{"/nowhere"}) },
-		"ShrinkRpathForce":  func(f *File) ([]Change, error) { return f.ShrinkRpathForce([]string{"/a"}, true) },
-		"SetExecStackOn":    func(f *File) ([]Change, error) { return f.SetExecStack(true) },
-		"SetExecStackOff":   func(f *File) ([]Change, error) { return f.SetExecStack(false) },
-		"SetOSABIBad":       func(f *File) ([]Change, error) { return f.SetOSABI("nonesuch") },
-		"SetOSABI":          func(f *File) ([]Change, error) { return f.SetOSABI("freebsd") },
-		"SetInterpreterNil": func(f *File) ([]Change, error) { return f.SetInterpreter("") },
+		"AddNeeded":          func(f *File) ([]Change, error) { return f.AddNeeded("libz.so.1") },
+		"AddNeededTwo":       func(f *File) ([]Change, error) { return f.AddNeeded("libz.so.1", long) },
+		"SetSoname":          func(f *File) ([]Change, error) { return f.SetSoname(long) },
+		"SetRpath":           func(f *File) ([]Change, error) { return f.SetRpath(long, false) },
+		"SetRpathForce":      func(f *File) ([]Change, error) { return f.SetRpath(long, true) },
+		"AddRpath":           func(f *File) ([]Change, error) { return f.AddRpath(long, false) },
+		"AddRpathForce":      func(f *File) ([]Change, error) { return f.AddRpath(long, true) },
+		"RemoveRpath":        func(f *File) ([]Change, error) { return f.RemoveRpath() },
+		"SetInterpreter":     func(f *File) ([]Change, error) { return f.SetInterpreter(long) },
+		"NoDefaultLib":       func(f *File) ([]Change, error) { return f.NoDefaultLib() },
+		"AddDebugTag":        func(f *File) ([]Change, error) { return f.AddDebugTag() },
+		"ReplaceNeeded":      func(f *File) ([]Change, error) { return f.ReplaceNeeded("liba.so.1", long) },
+		"ReplaceNeededSh":    func(f *File) ([]Change, error) { return f.ReplaceNeeded("liba.so.1", "libq.so") },
+		"RemoveNeeded":       func(f *File) ([]Change, error) { return f.RemoveNeeded("liba.so.1") },
+		"RemoveNeededNone":   func(f *File) ([]Change, error) { return f.RemoveNeeded("libnone.so") },
+		"ShrinkRpath":        func(f *File) ([]Change, error) { return f.ShrinkRpath([]string{"/nowhere"}) },
+		"ShrinkRpathForce":   func(f *File) ([]Change, error) { return f.ShrinkRpathForce([]string{"/a"}, true) },
+		"SetExecStackOn":     func(f *File) ([]Change, error) { return f.SetExecStack(true) },
+		"SetExecStackOff":    func(f *File) ([]Change, error) { return f.SetExecStack(false) },
+		"SetOSABIBad":        func(f *File) ([]Change, error) { return f.SetOSABI("nonesuch") },
+		"SetOSABI":           func(f *File) ([]Change, error) { return f.SetOSABI("freebsd") },
+		"ClearSymbolVersion": func(f *File) ([]Change, error) { return f.ClearSymbolVersion("foo") },
+		"SetInterpreterNil":  func(f *File) ([]Change, error) { return f.SetInterpreter("") },
 	}
 }
 
@@ -52,6 +53,10 @@ func txImages() map[string][]byte {
 		for _, e := range []bool{false, true} {
 			spec := elfgen.LSpec{Class: c, Exec: e, Interp: "/lib/ld.so.1", Needed: []string{"liba.so.1"}, Soname: "libx.so.1", Rpath: "/a/b"}
 			imgs[fmt.Sprintf("layout%d-exec%v", c, e)] = elfgen.BuildLayout(spec)
+			// Dynamic symbols bound to a version, for ClearSymbolVersion.
+			vspec := spec
+			vspec.Symbols, vspec.Versym = []string{"foo", "bar"}, true
+			imgs[fmt.Sprintf("versym%d-exec%v", c, e)] = elfgen.BuildLayout(vspec)
 			// The section header table lies: e_shstrndx is out of range.
 			d := elfgen.BuildLayout(spec)
 			at := 62

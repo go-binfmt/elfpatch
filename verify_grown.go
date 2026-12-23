@@ -263,6 +263,21 @@ func checkGrown(a, b *layout, f *File) {
 			checkDynamic(a, b, sa, sb, f)
 		case sa.typ == shtSymtab || sa.typ == shtDynsym:
 			checkSymbols(a, b, sa, sb, pair, name)
+		case sa.typ == shtGNUVersym:
+			if len(ca) != len(cb) {
+				b.vfail("section %s changed size", name)
+			}
+			// Only the entries ClearSymbolVersion declared may differ, and only to
+			// VER_NDX_GLOBAL.
+			for at := 0; at+2 <= len(ca); at += 2 {
+				if ca[at] == cb[at] && ca[at+1] == cb[at+1] {
+					continue
+				}
+				b.spend(uint64(len(f.versymCleared)) + 1)
+				if !slices.Contains(f.versymCleared, uint32(at/2)) || b.order.Uint16(cb[at:]) != verNdxGlobal {
+					b.vfail("section %s: entry %d changed", name, at/2)
+				}
+			}
 		case sa.typ == shtVerneedType:
 			if !bytes.Equal(stripVnFile(a, ca), stripVnFile(b, cb)) {
 				b.vfail("section %s changed beyond the file names", name)

@@ -35,6 +35,7 @@ const (
 	shtNobits   = 8
 	shtRel      = 9
 	shtDynsym   = 11
+	shtGroup    = 0x11
 
 	pfX = 1
 	pfW = 2
@@ -131,6 +132,7 @@ type layout struct {
 	bud      *refBudget        // the work verification may spend on this image, see budget
 	metered  bool              // every secName is charged its length: set while verifying
 	force    bool              // rewrite the tables although no section is replaced (patchelf rewriteSections(true))
+	keep     bool              // keep a .note.nixos.ldcache section header instead of dropping it (see dropSection)
 }
 
 // budget is the one budget of this image: every reference, section name,
@@ -377,11 +379,17 @@ func (l *layout) putShdr(b []byte, s shdr) {
 // constructor does, with its refusals: executables and shared objects only,
 // and section headers are required.
 func loadLayout(data []byte, forcedPage uint64) (*layout, error) {
+	return loadLayoutKeep(data, forcedPage, false)
+}
+
+// loadLayoutKeep is loadLayout with the choice of keeping a
+// .note.nixos.ldcache header (Sections reports the file as it is).
+func loadLayoutKeep(data []byte, forcedPage uint64, keep bool) (*layout, error) {
 	f, err := Parse(data)
 	if err != nil {
 		return nil, err
 	}
-	l := &layout{class: f.Class, order: f.Order, machine: f.Machine, etype: f.Type, data: data, repl: map[string][]byte{}, forced: forcedPage}
+	l := &layout{class: f.Class, order: f.Order, machine: f.Machine, etype: f.Type, data: data, repl: map[string][]byte{}, forced: forcedPage, keep: keep}
 	err = l.run(func() { l.load() })
 	if err != nil {
 		return nil, err
@@ -456,8 +464,89 @@ func (l *layout) load() {
 		l.basis = append(l.basis, i)
 	}
 	l.secName(0) // every name is read, and charged, here and inside run
-	if l.find(ldCacheSection) >= 0 {
-		l.fail("the file carries a %s note (patchelf --build-resolution-cache); growing it is not supported", ldCacheSection)
+	// A resolution cache (patchelf --build-resolution-cache) describes the
+	// library search the file had when it was written; an edit that grows the
+	// file may change it, so the note is dropped (issue #16), not carried stale.
+	if !l.keep {
+		if i := l.find(ldCacheSection); i >= 0 {
+			// Only a note the loader cannot see (no SHF_ALLOC, outside every
+			// PT_NOTE) is dropped by removing its header; an allocated one is
+			// mapped, so dropping the header alone would leave the segment
+			// describing it: that file keeps the refusal.
+			if l.sh[i].flags&shfAlloc != 0 || l.coveredByNote(l.sh[i]) {
+				l.fail("the file carries a %s note (patchelf --build-resolution-cache); growing it is not supported", ldCacheSection)
+			}
+			l.dropSection(i)
+		}
+	}
+}
+
+// coveredByNote reports whether the file range of s overlaps a PT_NOTE
+// segment.
+func (l *layout) coveredByNote(s shdr) bool {
+	for _, p := range l.ph {
+		if p.typ != ptNote {
+			continue
+		}
+		if (s.off >= p.off && s.off-p.off < p.filesz) || (p.off > s.off && p.off-s.off < max(s.size, 1)) {
+			return true
+		}
+	}
+	return false
+}
+
+// dropSection removes section header i from the table and renumbers what
+// points into it: sh_link, the sh_info of relocation sections, e_shstrndx and
+// e_shnum. l.basis keeps its original length and ids, so symbol tables, which
+// still hold the original section indexes, are remapped as usual. The bytes of
+// the section stay in the file, unreferenced. A section that links to the
+// dropped one, or the section-name table itself, makes the file refused.
+func (l *layout) dropSection(i int) {
+	if i == l.shstrndx() {
+		l.fail("the %s section is the section name table: it cannot be dropped", l.secName(i))
+	}
+	l.sh = slices.Delete(l.sh, i, i+1)
+	for k := 1; k < len(l.sh); k++ {
+		s := &l.sh[k]
+		if int(s.link) == i {
+			l.fail("section %d links to the dropped %s section", k, ldCacheSection)
+		}
+		if int(s.link) > i {
+			s.link--
+		}
+		if s.typ == shtGroup {
+			l.checkGroup(s, i)
+		}
+		if s.typ == shtRel || s.typ == shtRela {
+			if int(s.info) == i {
+				l.fail("relocation section %d applies to the dropped %s section", k, ldCacheSection)
+			}
+			if int(s.info) > i {
+				s.info--
+			}
+		}
+	}
+	if k := l.shstrndx(); k > i {
+		l.setShstrndx(k - 1)
+	}
+	l.own()
+	l.order.PutUint16(l.data[l.atShnum():], uint16(len(l.sh)))
+}
+
+// checkGroup refuses when a member of the SHT_GROUP section s (a flags word,
+// then one 4-byte section index per member) is the dropped section i. The
+// other members keep the original indexes they hold: like st_shndx, they are
+// remapped through l.basis by remapSymbols, which covers the drop and any
+// reordering of the sections.
+func (l *layout) checkGroup(s *shdr, i int) {
+	if !inRange(s.off, s.size, uint64(len(l.data))) {
+		l.fail("the SHT_GROUP section at offset %d lies outside the file", s.off)
+	}
+	l.spend(s.size/4 + 1)
+	for o := s.off + 4; o+4 <= s.off+s.size; o += 4 {
+		if int(l.order.Uint32(l.data[o:])) == i {
+			l.fail("a section group holds the dropped %s section", ldCacheSection)
+		}
 	}
 }
 
@@ -1422,6 +1511,26 @@ func (l *layout) fixDynamic(dyn shdr) {
 	}
 }
 
+// remapGroup rewrites the member list of an SHT_GROUP section for the new
+// section order, once per distinct table (see remapSymbols).
+func (l *layout) remapGroup(s shdr, cur map[int]int, seen map[[2]uint64]bool) {
+	if seen[[2]uint64{s.off, s.size}] {
+		return
+	}
+	seen[[2]uint64{s.off, s.size}] = true
+	b := l.secBytesW(s)
+	l.spend(uint64(len(b)))
+	for at := 4; at+4 <= len(b); at += 4 {
+		m := int(l.order.Uint32(b[at:]))
+		if m == 0 || m >= len(l.basis) {
+			continue
+		}
+		if ni, ok := cur[l.basis[m]]; ok {
+			l.order.PutUint32(b[at:], uint32(ni))
+		}
+	}
+}
+
 // remapSymbols rewrites st_shndx (and st_value of section symbols) in every
 // symbol table for the new section order.
 func (l *layout) remapSymbols() {
@@ -1436,6 +1545,10 @@ func (l *layout) remapSymbols() {
 	seen := map[[2]uint64]bool{}
 	for i := 1; i < len(l.sh); i++ {
 		s := l.sh[i]
+		if s.typ == shtGroup {
+			l.remapGroup(s, cur, seen)
+			continue
+		}
 		if s.typ != shtSymtab && s.typ != shtDynsym {
 			continue
 		}

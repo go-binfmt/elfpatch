@@ -62,6 +62,7 @@ type opts struct {
 	printSoname                        bool
 	force, removeRpath, shrink         bool
 	removeNeeded, replaceNeeded        []string
+	clearSymVer                        []string
 	addNeeded                          []string
 	setSoname, addRpath                string
 	setSonameSet, addRpathSet          bool
@@ -142,8 +143,8 @@ func readLimited(name string) ([]byte, error) {
 
 // resolveArgs applies resolveArg to every option patchelf applies it to:
 // --set-interpreter, --set-soname, --set-rpath, --add-rpath, --add-needed,
-// --remove-needed, --set-os-abi and --output (--clear-symbol-version is
-// refused as unsupported). Not --replace-needed, --allowed-rpath-prefixes,
+// --remove-needed, --set-os-abi and --output. Not --clear-symbol-version
+// (a symbol name is not a path), not --replace-needed, --allowed-rpath-prefixes,
 // --page-size or a file name, which patchelf takes literally.
 func resolveArgs(fl *pflag.FlagSet, o *opts) error {
 	for _, s := range []struct {
@@ -185,7 +186,7 @@ func resolveArgs(fl *pflag.FlagSet, o *opts) error {
 
 // unsupportedFlags are patchelf operations elfpatch does not implement; they
 // are accepted so the refusal can say so, instead of "unknown flag".
-var unsupportedFlags = []string{"clear-symbol-version", "rename-dynamic-symbols", "build-resolution-cache"}
+var unsupportedFlags = []string{"rename-dynamic-symbols", "build-resolution-cache"}
 
 // RootCmd builds the command.
 func RootCmd() *cobra.Command {
@@ -227,6 +228,7 @@ func RootCmd() *cobra.Command {
 	fl.BoolVar(&o.printNeed, "print-needed", false, "print DT_NEEDED, one per line")
 	fl.BoolVar(&o.printSoname, "print-soname", false, "print DT_SONAME")
 	fl.StringArrayVar(&o.removeNeeded, "remove-needed", nil, "remove DT_NEEDED entries named LIB (repeatable)")
+	fl.StringArrayVar(&o.clearSymVer, "clear-symbol-version", nil, "bind dynamic symbol SYM to VER_NDX_GLOBAL in .gnu.version, in place (repeatable; an unknown SYM is refused)")
 	fl.StringArrayVar(&o.replaceNeeded, "replace-needed", nil, "LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)")
 	fl.BoolVar(&o.dryRun, "dry-run", false, "print the changes, verify them, write nothing")
 	fl.StringVar(&o.output, "output", "", "write the result here instead of replacing FILE")
@@ -369,7 +371,8 @@ func run(cmd *cobra.Command, o *opts, files []string) error {
 	// edits changed (alwaysWrite), so it makes edit() run even with none.
 	edits := o.setInterpSet || o.setRpathSet || o.addRpathSet || o.setSonameSet || o.removeRpath || o.shrink ||
 		len(o.removeNeeded) > 0 || len(o.replaceNeeded) > 0 || len(o.addNeeded) > 0 || o.output != "" ||
-		o.setOsAbiSet || o.clearExec || o.setExec || o.noDefaultLib || o.addDebugTag
+		o.setOsAbiSet || o.clearExec || o.setExec || o.noDefaultLib || o.addDebugTag ||
+		len(o.clearSymVer) > 0
 	if !edits && !openOnly && !o.prints() {
 		return errors.New("nothing to do (try --help)")
 	}
@@ -519,6 +522,11 @@ func edit(cmd *cobra.Command, o *opts, file string) error {
 		}
 		if o.addDebugTag {
 			if err := add(f.AddDebugTag()); err != nil {
+				return nil, err
+			}
+		}
+		if len(o.clearSymVer) > 0 {
+			if err := add(f.ClearSymbolVersion(o.clearSymVer...)); err != nil {
 				return nil, err
 			}
 		}
