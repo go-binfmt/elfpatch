@@ -49,6 +49,9 @@ func (f *File) ClearSymbolVersion(names ...string) (_ []Change, err error) {
 			return nil, fmt.Errorf("%w: a symbol name holds a NUL byte", ErrUnsupported)
 		}
 	}
+	if f.symRenamed != nil {
+		return nil, fmt.Errorf("%w: dynamic symbols were renamed on this file, which moved them; clear the versions first or in another run", ErrUnsupported)
+	}
 	l, err := loadLayoutKeep(f.data, f.forcedPage, true)
 	if err != nil {
 		return nil, err

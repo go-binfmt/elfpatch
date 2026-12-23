@@ -247,6 +247,9 @@ func checkGrown(a, b *layout, f *File) {
 		if sa.typ == shtNobits {
 			continue
 		}
+		if f.symRenamed != nil && renameOwned(a, sa) {
+			continue // judged by checkRename
+		}
 		ca, cb := a.secBytes(sa), b.secBytes(sb)
 		// Section headers may overlap: each byte any comparison below reads or
 		// copies is paid for before it is.
@@ -289,6 +292,12 @@ func checkGrown(a, b *layout, f *File) {
 		}
 	}
 
+	if f.symRenamed != nil {
+		checkRename(a, b, f, pair)
+		// The names of the symbols were judged by checkRename, in the order the
+		// reorder left them.
+		a.noSymRefs, b.noSymRefs = true, true
+	}
 	checkStrings(a, b, f)
 	checkSegments(a, b, f)
 }
@@ -556,6 +565,9 @@ func collectStrings(l *layout) *strRefs {
 		}
 		switch s.typ {
 		case shtDynsym:
+			if l.noSymRefs {
+				continue
+			}
 			tab := l.sh[s.link]
 			b := l.secBytes(s)
 			ent := uint64(24)

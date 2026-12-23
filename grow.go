@@ -25,6 +25,7 @@ func (f *File) adopt(data []byte) error {
 	g.osabi, g.stackFlags, g.stackFromNull, g.stackNew = f.osabi, f.stackFlags, f.stackFromNull, f.stackNew
 	g.stackTaken = f.stackTaken
 	g.versymCleared = f.versymCleared
+	g.symRenamed = f.symRenamed
 	g.forcedPage, g.renamed, g.sections = f.forcedPage, f.renamed, f.sections
 	g.grown = true
 	// The budget of the running edit goes on: the growth spends what the edit has

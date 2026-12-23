@@ -63,6 +63,9 @@ type opts struct {
 	force, removeRpath, shrink         bool
 	removeNeeded, replaceNeeded        []string
 	clearSymVer                        []string
+	renameMapFile                      string
+	renameMap                          map[string]string
+	renameSet                          bool
 	addNeeded                          []string
 	setSoname, addRpath                string
 	setSonameSet, addRpathSet          bool
@@ -186,7 +189,29 @@ func resolveArgs(fl *pflag.FlagSet, o *opts) error {
 
 // unsupportedFlags are patchelf operations elfpatch does not implement; they
 // are accepted so the refusal can say so, instead of "unknown flag".
-var unsupportedFlags = []string{"rename-dynamic-symbols", "build-resolution-cache"}
+var unsupportedFlags = []string{"build-resolution-cache"}
+
+// readRenameMap reads the --rename-dynamic-symbols map file. The file is
+// untrusted: it must be a regular one, at most maxArgFile bytes are read, and
+// ParseRenameMap applies its own, tighter, bounds and refusals.
+func readRenameMap(name string) (map[string]string, error) {
+	st, err := os.Stat(name)
+	if err != nil {
+		return nil, fmt.Errorf("--rename-dynamic-symbols: %w", err)
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("--rename-dynamic-symbols: %s is not a regular file", name)
+	}
+	data, err := readLimited(name)
+	if err != nil {
+		return nil, fmt.Errorf("--rename-dynamic-symbols: %w", err)
+	}
+	m, err := elfpatch.ParseRenameMap(data)
+	if err != nil {
+		return nil, fmt.Errorf("--rename-dynamic-symbols: %s: %w", name, err)
+	}
+	return m, nil
+}
 
 // RootCmd builds the command.
 func RootCmd() *cobra.Command {
@@ -229,6 +254,7 @@ func RootCmd() *cobra.Command {
 	fl.BoolVar(&o.printSoname, "print-soname", false, "print DT_SONAME")
 	fl.StringArrayVar(&o.removeNeeded, "remove-needed", nil, "remove DT_NEEDED entries named LIB (repeatable)")
 	fl.StringArrayVar(&o.clearSymVer, "clear-symbol-version", nil, "bind dynamic symbol SYM to VER_NDX_GLOBAL in .gnu.version, in place (repeatable; an unknown SYM is refused)")
+	fl.StringVar(&o.renameMapFile, "rename-dynamic-symbols", "", "rename dynamic symbols as the lines \"OLD NEW\" of `MAPFILE` say (appends the names to .dynstr, rebuilds .hash and .gnu.hash, reorders .dynsym; may grow the file; an unknown OLD is refused)")
 	fl.StringArrayVar(&o.replaceNeeded, "replace-needed", nil, "LIB NEW_LIB: rename DT_NEEDED LIB (two arguments; repeatable)")
 	fl.BoolVar(&o.dryRun, "dry-run", false, "print the changes, verify them, write nothing")
 	fl.StringVar(&o.output, "output", "", "write the result here instead of replacing FILE")
@@ -345,6 +371,19 @@ func run(cmd *cobra.Command, o *opts, files []string) error {
 	if err := resolveArgs(fl, o); err != nil {
 		return err
 	}
+	if o.renameSet = fl.Changed("rename-dynamic-symbols"); o.renameSet {
+		if o.renameMapFile == "" {
+			return errors.New("--rename-dynamic-symbols needs a MAPFILE")
+		}
+		if len(o.clearSymVer) > 0 {
+			return errors.New("--rename-dynamic-symbols and --clear-symbol-version cannot be used in one run")
+		}
+		m, err := readRenameMap(o.renameMapFile)
+		if err != nil {
+			return err
+		}
+		o.renameMap = m
+	}
 	// patchelf only sets the interpreter when the value is not empty
 	// (patchelf.cc 2999): `--set-interpreter ""`, or an empty @FILE, is a no-op.
 	// Like an empty --output, it still opens and parses each FILE (a missing or
@@ -372,7 +411,7 @@ func run(cmd *cobra.Command, o *opts, files []string) error {
 	edits := o.setInterpSet || o.setRpathSet || o.addRpathSet || o.setSonameSet || o.removeRpath || o.shrink ||
 		len(o.removeNeeded) > 0 || len(o.replaceNeeded) > 0 || len(o.addNeeded) > 0 || o.output != "" ||
 		o.setOsAbiSet || o.clearExec || o.setExec || o.noDefaultLib || o.addDebugTag ||
-		len(o.clearSymVer) > 0
+		len(o.clearSymVer) > 0 || o.renameSet
 	if !edits && !openOnly && !o.prints() {
 		return errors.New("nothing to do (try --help)")
 	}
@@ -527,6 +566,11 @@ func edit(cmd *cobra.Command, o *opts, file string) error {
 		}
 		if len(o.clearSymVer) > 0 {
 			if err := add(f.ClearSymbolVersion(o.clearSymVer...)); err != nil {
+				return nil, err
+			}
+		}
+		if o.renameSet {
+			if err := add(f.RenameDynamicSymbols(o.renameMap)); err != nil {
 				return nil, err
 			}
 		}

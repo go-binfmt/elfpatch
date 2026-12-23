@@ -176,6 +176,7 @@ now carrying the reason.
 | `--no-default-lib` | ORs `DF_1_NODEFLIB` (0x800, "ignore the default library search path") into `DT_FLAGS_1` in place; adds the entry (at the top of `.dynamic`, growing the file) when there is none. **Differs on big-endian images**: patchelf 0.19.3 omits the byte swap of the flag (patchelf.cc:2227, 2229, 2243), so it writes `0x8000000000000` (64-bit) or `0x80000` (32-bit) ORed into the entry; elfpatch writes `0x800`. The differential lane pins both values |
 | `--add-debug-tag` | adds `DT_DEBUG` (growing the file); a no-op when present |
 | `--clear-symbol-version SYM` | repeatable; writes `VER_NDX_GLOBAL` (1) into `.gnu.version` for every `.dynsym` entry named SYM, in place (file size unchanged); entries already at 1 are left alone. **Differs** from patchelf 0.18.0 (black-box oracle, Debian `0.18.0-1.4`): an unknown SYM, an empty SYM, and a file without `.gnu.version` are all refused with nothing written (patchelf silently succeeds on an unknown name, and an empty name matches symbol 0 and rewrites its entry; it refuses a file without the section too). The edit is atomic: one unknown name among several refuses all |
+| `--rename-dynamic-symbols MAPFILE` | one `OLD NEW` per line (blank lines ignored); appends the new names to `.dynstr`, rebuilds `.hash` and `.gnu.hash`, and reorders `.dynsym` by the new `.gnu.hash` buckets (stable), moving `.gnu.version` and the relocation symbol indices with it; the file may grow. The map is untrusted input: at most 1 MiB, 65536 entries, names of at most 4096 bytes, no NUL, no `@` version tag, no empty name, no duplicate OLD. **Differs** from patchelf 0.18.0 (black-box oracle): an OLD that is not a dynamic symbol is refused with nothing written (patchelf ignores it); a second rename, a rename together with `--clear-symbol-version`, and MIPS are refused. The reorder follows only what it knows holds `.dynsym` indices (`.hash`, `.gnu.hash`, `.gnu.version`, `SHT_REL`/`SHT_RELA`), so it **refuses**, with nothing written, any other section tied to `.dynsym`, Android packed relocations (`SHT_ANDROID_REL[A]`, `DT_ANDROID_*`), `SHT_CREL`/`DT_CREL`, `SHT_SUNW_syminfo`/`DT_SYMINFO`, any dynamic tag in the OS range that is not on a short list of the tags toolchains write, and a `.gnu.hash` whose second shift is 32 or more. The output is not byte-identical to patchelf's (layout differs), but the renamed symbol sets are equal and the renamed programs run. The edit is atomic |
 
 A file carrying a `.note.nixos.ldcache` note is edited in place with the note kept.
 When an edit **grows** the file the note is dropped (section header removed; later section
@@ -192,7 +193,7 @@ against the oracle**: patchelf 0.18.0, the version available for the differentia
 tests, keeps the note on growth, so the tests pin elfpatch's behaviour only
 (`TestResolutionCacheDroppedOnGrowth`).
 
-Not done: `--rename-dynamic-symbols`, `--build-resolution-cache`, and `.gnu.version_r`
+Not done: `--build-resolution-cache`, and `.gnu.version_r`
 names that live outside `.dynstr`. Each is refused with nothing written.
 
 A file carrying both `DT_RPATH` and `DT_RUNPATH` is edited as patchelf does

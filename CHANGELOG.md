@@ -13,6 +13,32 @@
   file that has a PT_PHDR), and an ET_EXEC with neither header is still
   refused, because none can grow here.
 
+## Unreleased (issue #16, part 2)
+
+- `--rename-dynamic-symbols MAPFILE` / `File.RenameDynamicSymbols` /
+  `ParseRenameMap`: renames dynamic symbols (`OLD NEW` per line), appends the
+  new names to `.dynstr` (the file may grow), rebuilds `.hash` and `.gnu.hash`
+  and reorders `.dynsym` by the new `.gnu.hash` buckets, carrying `.gnu.version`
+  and the relocation symbol indices along. Atomic. The map file is untrusted:
+  at most 1 MiB, 65536 entries, names of at most 4096 bytes without NUL, `@`
+  or empty; a duplicate OLD, an unknown OLD (`ErrNoSymbol`), a second rename,
+  a rename together with `--clear-symbol-version`, and MIPS are refused.
+  Against patchelf 0.18.0 the renamed symbol sets are equal and the renamed
+  programs run; the bytes differ (layout), and patchelf ignores an unknown OLD.
+  Fuzz targets: `FuzzParseRenameMap`, `FuzzRenameHash`, `FuzzRenameImage`.
+- The reorder follows only what it knows holds `.dynsym` indices (`.hash`,
+  `.gnu.hash`, `.gnu.version`, `SHT_REL`/`SHT_RELA`), so it refuses, with
+  nothing written: any other section tied to `.dynsym` (an allow-list), Android
+  packed relocations (`SHT_ANDROID_REL[A]`, `DT_ANDROID_*`), `SHT_CREL`/
+  `DT_CREL`, `SHT_SUNW_syminfo`/`DT_SYMINFO`, any OS-range dynamic tag that is
+  not on a short list of those toolchains write, and a `.gnu.hash` whose second
+  shift is 32 or more (C masks the count, Go's `>>` gives 0). The OS range is
+  0x60000000..0x6fffffff (LLVM's DT_LOOS), so no unlisted tag passes in it.
+  `SHT_CREL` is 0x40000014 and `DT_CREL` 0x40000026 (LLVM `ELF.h` and
+  `DynamicTags.def`, Apache-2.0); the Android tags, `SHT_SUNW_syminfo` and
+  `DT_SYMINFO` were checked against those and FreeBSD `elf_common.h`.
+- `--build-resolution-cache` stays unsupported.
+
 ## Unreleased (issue #16, part 1)
 
 - `--clear-symbol-version SYM` / `File.ClearSymbolVersion`: binds the named

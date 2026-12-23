@@ -1,6 +1,9 @@
 package elfgen
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"sort"
+)
 
 // LSpec describes an image WITH section headers and the three-segment layout a
 // linker produces (read-only headers and dynamic tables, executable text,
@@ -26,6 +29,9 @@ type LSpec struct {
 	// Versym adds a .gnu.version (one 2-byte entry per dynamic symbol, each
 	// version index 2 except symbol 0) after .dynstr; it needs Symbols.
 	Versym bool
+	// VersymSpread gives symbol i the version index 2+(i-1)%5 instead of 2.
+	// The entries differ so that a test can see each follow its symbol.
+	VersymSpread bool
 	// Tail adds a non-allocated tail section of this many bytes after the
 	// writable segment, so that the file no longer ends in it.
 	Tail int
@@ -76,6 +82,24 @@ type LSpec struct {
 	FlagsOne uint64
 	// Debug adds a DT_DEBUG entry.
 	Debug bool
+	// GNUHash adds a .gnu.hash (and DT_GNU_HASH) with this many buckets, beside
+	// the .hash: two Bloom words, shift 6. Its symbols are the ones after the
+	// first Imports; they are put in order of hash modulo the bucket count (a
+	// stable sort of Symbols), as a linker must.
+	GNUHash int
+	// Imports is the number of leading Symbols that are undefined (shndx 0).
+	Imports int
+	// Rela adds a .rela.dyn (DT_RELA, DT_RELASZ, DT_RELAENT) with one entry per
+	// symbol: offset 0x1000+8i, type 6, addend i, naming symbol i+1.
+	Rela bool
+}
+
+func gnuHash(s string) uint32 {
+	h := uint32(5381)
+	for i := 0; i < len(s); i++ {
+		h = h*33 + uint32(s[i])
+	}
+	return h
 }
 
 // BuildLayout returns the image.
@@ -98,6 +122,14 @@ func BuildLayout(s LSpec) []byte {
 	}
 	if s.FreeDyn == 0 {
 		s.FreeDyn = 2
+	}
+	if s.GNUHash > 0 && s.Imports < len(s.Symbols) {
+		syms := append([]string(nil), s.Symbols...)
+		hashed := syms[s.Imports:]
+		sort.SliceStable(hashed, func(i, j int) bool {
+			return gnuHash(hashed[i])%uint32(s.GNUHash) < gnuHash(hashed[j])%uint32(s.GNUHash)
+		})
+		s.Symbols = syms
 	}
 	page := 0x1000
 	switch s.Machine {
@@ -242,6 +274,11 @@ func BuildLayout(s LSpec) []byte {
 	nsym := 1 + len(s.Symbols)
 	hash := newSec(".hash", 5, 2, 4*(2+1+nsym), 4)
 	dynsym := newSec(".dynsym", 11, 2, nsym*symEnt, w)
+	var gh *sec
+	symndx := 1 + s.Imports
+	if s.GNUHash > 0 {
+		gh = newSec(".gnu.hash", 0x6ffffff6, 2, 16+2*w+4*s.GNUHash+4*(nsym-symndx), w)
+	}
 	var xhash *sec
 	if s.Mips { // before .dynstr, as a linker places it: a growing .dynstr moves it
 		xhash = newSec(".MIPS.xhash", 0x7ffffffd, 2, 16, 4)
@@ -254,6 +291,11 @@ func BuildLayout(s LSpec) []byte {
 	var vr *sec
 	if len(verFile) > 0 {
 		vr = newSec(".gnu.version_r", 0x6ffffffe, 2, len(verFile)*32, 4)
+	}
+	relaEnt := 3 * w
+	var rela *sec
+	if s.Rela {
+		rela = newSec(".rela.dyn", 4, 2, (nsym-1)*relaEnt, w)
 	}
 	firstEnd := cur
 
@@ -274,6 +316,12 @@ func BuildLayout(s LSpec) []byte {
 	}
 	if s.Mips {
 		nd += 2
+	}
+	if gh != nil {
+		nd++
+	}
+	if rela != nil {
+		nd += 3
 	}
 	if s.FlagsOne != 0 {
 		nd++
@@ -318,6 +366,12 @@ func BuildLayout(s LSpec) []byte {
 	hash.link, hash.entsize = uint32(dynsym.idx), 4
 	if xhash != nil {
 		xhash.link = uint32(dynsym.idx)
+	}
+	if gh != nil {
+		gh.link, gh.entsize = uint32(dynsym.idx), 0
+	}
+	if rela != nil {
+		rela.link, rela.entsize = uint32(dynsym.idx), relaEnt
 	}
 	dynsym.link, dynsym.info, dynsym.entsize = uint32(dynstr.idx), 1, symEnt
 	if vs != nil {
@@ -452,6 +506,14 @@ func BuildLayout(s LSpec) []byte {
 	for i, off := range symStr {
 		sym := b[dynsym.off+(i+1)*symEnt:]
 		o.PutUint32(sym, uint32(off))
+		if i < s.Imports {
+			infoAt := 4
+			if is32 {
+				infoAt = 12
+			}
+			sym[infoAt] = 0x12 // GLOBAL FUNC, undefined
+			continue
+		}
 		if is32 {
 			o.PutUint32(sym[4:], uint32(base+text.off))
 			sym[12] = 0x12 // GLOBAL FUNC
@@ -464,11 +526,61 @@ func BuildLayout(s LSpec) []byte {
 	}
 	if vs != nil {
 		for i := 1; i < nsym; i++ {
-			o.PutUint16(b[vs.off+2*i:], 2)
+			v := uint16(2)
+			if s.VersymSpread {
+				v += uint16((i - 1) % 5) // told apart: a test sees an entry follow its symbol
+			}
+			o.PutUint16(b[vs.off+2*i:], v)
 		}
 	}
 	for i := 0; i < text.size; i++ {
 		b[text.off+i] = 0xc3
+	}
+	if gh != nil {
+		g := b[gh.off:]
+		nb := uint32(s.GNUHash)
+		o.PutUint32(g, nb)
+		o.PutUint32(g[4:], uint32(symndx))
+		o.PutUint32(g[8:], 2)
+		o.PutUint32(g[12:], 6)
+		bloom := g[16:]
+		bits := uint32(w * 8)
+		buckets := g[16+2*w:]
+		chains := g[16+2*w+4*s.GNUHash:]
+		for i := symndx; i < nsym; i++ {
+			h := gnuHash(s.Symbols[i-1])
+			for _, bit := range []uint32{h % bits, (h >> 6) % bits} {
+				wi := int((h/bits)&1) * w
+				if is32 {
+					o.PutUint32(bloom[wi:], o.Uint32(bloom[wi:])|1<<bit)
+				} else {
+					o.PutUint64(bloom[wi:], o.Uint64(bloom[wi:])|1<<bit)
+				}
+			}
+			bk := h % nb
+			if o.Uint32(buckets[4*bk:]) == 0 {
+				o.PutUint32(buckets[4*bk:], uint32(i))
+			}
+			c := h &^ 1
+			if i+1 == nsym || gnuHash(s.Symbols[i])%nb != bk {
+				c |= 1
+			}
+			o.PutUint32(chains[4*(i-symndx):], c)
+		}
+	}
+	if rela != nil {
+		for i := 1; i < nsym; i++ {
+			e := b[rela.off+(i-1)*relaEnt:]
+			if is32 {
+				o.PutUint32(e, uint32(0x1000+8*i))
+				o.PutUint32(e[4:], uint32(i)<<8|6)
+				o.PutUint32(e[8:], uint32(i))
+			} else {
+				o.PutUint64(e, uint64(0x1000+8*i))
+				o.PutUint64(e[8:], uint64(i)<<32|6)
+				o.PutUint64(e[16:], uint64(i))
+			}
+		}
 	}
 	type ent struct{ tag, val uint64 }
 	var dyn []ent
@@ -486,6 +598,12 @@ func BuildLayout(s LSpec) []byte {
 	}
 	dyn = append(dyn, ent{4, uint64(hash.addr)}, ent{5, uint64(dynstr.addr)}, ent{6, uint64(dynsym.addr)},
 		ent{10, uint64(len(str))}, ent{11, uint64(symEnt)})
+	if gh != nil {
+		dyn = append(dyn, ent{0x6ffffef5, uint64(gh.addr)})
+	}
+	if rela != nil {
+		dyn = append(dyn, ent{7, uint64(rela.addr)}, ent{8, uint64(rela.size)}, ent{9, uint64(relaEnt)})
+	}
 	if s.Mips {
 		dyn = append(dyn, ent{0x70000036, uint64(xhash.addr)})
 		// relative to the slot's own address: .dynamic's, plus the slot's offset

@@ -33,6 +33,13 @@ func runCLI(args []string) (stdout, stderr string, code int) {
 	cmd.SetArgs(args)
 	cmd.SetOut(&so)
 	cmd.SetErr(&se)
+	defer func() {
+		// A crash becomes a golden mismatch (an assertion), not a dead test
+		// binary that no assertion explains.
+		if r := recover(); r != nil {
+			stdout, stderr, code = so.String(), fmt.Sprintf("%sCRASHED: %v\n", se.String(), r), 2
+		}
+	}()
 	if err := cmd.Execute(); err != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), "elfpatch:", err)
 		code = 1
