@@ -46,9 +46,9 @@
   below, which is restored to its released wording: in the current code
   `SetExecStack` on a file with no PT_GNU_STACK and no spare PT_NULL rewrites
   the program header table (a new PT_GNU_STACK and usually a new PT_LOAD to map
-  the moved table, as patchelf does; the first PT_LOAD is extended only in a
-  file that has a PT_PHDR), and an ET_EXEC with neither header is still
-  refused, because none can grow here.
+  the moved table, as patchelf does; the PT_LOAD that holds the table is
+  extended to cover it where it can be, with or without a PT_PHDR), and an
+  ET_EXEC with neither header is still refused, because none can grow here.
 
 ## v0.11.0
 
@@ -63,8 +63,8 @@
   instead of a verification failure. `ShrinkRpath` probes have their own
   budget (`max(64 units x file size, 2^26)`, about 0.5 s of failing opens on
   fractal) and fail with `ErrTooMuchWork`, not `ErrCorrupt`. #35, Refs #31.
-- `RemoveNeeded` finds every match in one pass (78.6 s on a 16.8 MB file, now
-  0.24 s). `ShrinkRpath` probes each distinct needed name once per directory,
+- `RemoveNeeded` and `RemoveRpath` charge their one compaction of `.dynamic`
+  to the budget. `ShrinkRpath` probes each distinct needed name once per directory,
   charged per probe (40000 names x 1000001 directories: 18.5 s, now 1.0 s).
   `syncSeg` charges its program-header scan. The budget is taken at the start
   of the transaction of each public edit (`begin`); a rolled back edit leaves
