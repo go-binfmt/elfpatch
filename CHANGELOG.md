@@ -1,19 +1,6 @@
 # Changelog
 
-## Unreleased
-
-- Text only, no behaviour change. The post-write verification's refusal for a
-  segment's flags or alignment now states the condition it tests. The budget
-  paragraph of v0.11.0 says what the code does (a budget for the `File`'s own
-  work, one per layout, one per query). Correction to the v0.10.0 entry below,
-  which is restored to its released wording: in the current code
-  `SetExecStack` on a file with no PT_GNU_STACK and no spare PT_NULL rewrites
-  the program header table (a new PT_GNU_STACK and usually a new PT_LOAD to map
-  the moved table, as patchelf does; the first PT_LOAD is extended only in a
-  file that has a PT_PHDR), and an ET_EXEC with neither header is still
-  refused, because none can grow here.
-
-## Unreleased (issue #16, part 2)
+## v0.12.0
 
 - `--rename-dynamic-symbols MAPFILE` / `File.RenameDynamicSymbols` /
   `ParseRenameMap`: renames dynamic symbols (`OLD NEW` per line), appends the
@@ -37,10 +24,8 @@
   `SHT_CREL` is 0x40000014 and `DT_CREL` 0x40000026 (LLVM `ELF.h` and
   `DynamicTags.def`, Apache-2.0); the Android tags, `SHT_SUNW_syminfo` and
   `DT_SYMINFO` were checked against those and FreeBSD `elf_common.h`.
-- `--build-resolution-cache` stays unsupported.
-
-## Unreleased (issue #16, part 1)
-
+- `--build-resolution-cache` stays unsupported. The rename is #43, part 2 of
+  issue #16.
 - `--clear-symbol-version SYM` / `File.ClearSymbolVersion`: binds the named
   dynamic symbols to `VER_NDX_GLOBAL` in `.gnu.version`, in place, atomically.
   Unlike patchelf 0.18.0, an unknown or empty name and a file without
@@ -52,9 +37,20 @@
   and the `SHT_GROUP` members renumbered. An allocated note, or one inside a
   `PT_NOTE`, keeps the refusal. An edit in place keeps the note, stale when it
   changed how libraries resolve. patchelf 0.18.0 keeps the note on growth, so this follows
-  issue #16's report of 0.19.3 and is not pinned against the oracle.
+  issue #16's report of 0.19.3 and is not pinned against the oracle. #42,
+  part 1 of issue #16.
+- Text only, no behaviour change (#41). The post-write verification's refusal
+  for a segment's flags or alignment now states the condition it tests. The
+  budget paragraph of v0.11.0 says what the code does (a budget for the `File`'s
+  own work, one per layout, one per query). Correction to the v0.10.0 entry
+  below, which is restored to its released wording: in the current code
+  `SetExecStack` on a file with no PT_GNU_STACK and no spare PT_NULL rewrites
+  the program header table (a new PT_GNU_STACK and usually a new PT_LOAD to map
+  the moved table, as patchelf does; the first PT_LOAD is extended only in a
+  file that has a PT_PHDR), and an ET_EXEC with neither header is still
+  refused, because none can grow here.
 
-## Unreleased (planned v0.11.0)
+## v0.11.0
 
 - Bounds the work a hostile ELF file can cause, in the post-write verification
   and in the editor, with budgets of `max(8 units x file size, 1 MiB)`: each
@@ -66,7 +62,7 @@
   readers share no state. A refusal is `ErrCorrupt`; `SetRpath` returns it
   instead of a verification failure. `ShrinkRpath` probes have their own
   budget (`max(64 units x file size, 2^26)`, about 0.5 s of failing opens on
-  fractal) and fail with `ErrTooMuchWork`, not `ErrCorrupt`. Refs #31.
+  fractal) and fail with `ErrTooMuchWork`, not `ErrCorrupt`. #35, Refs #31.
 - `RemoveNeeded` finds every match in one pass (78.6 s on a 16.8 MB file, now
   0.24 s). `ShrinkRpath` probes each distinct needed name once per directory,
   charged per probe (40000 names x 1000001 directories: 18.5 s, now 1.0 s).
